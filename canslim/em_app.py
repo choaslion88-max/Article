@@ -24,7 +24,8 @@ FONT = ("Malgun Gothic", 10) if IS_WIN else ("TkDefaultFont", 10)
 
 AAII_COLS = [
     ("market", "시장", 65), ("code", "코드", 80), ("name", "종목명", 170), ("price", "현재가", 90),
-    ("score", "모멘텀 점수", 85), ("fy1_rev30", "올해 EPS 전망 30일 변화", 150), ("fy2_rev30", "내년 EPS 전망 30일 변화", 150),
+    ("score", "모멘텀 점수", 85), ("trend_txt", "주가 추세", 150), ("fy1_rev30", "올해 EPS 전망 30일 변화", 150),
+    ("fy2_rev30", "내년 EPS 전망 30일 변화", 150),
     ("analysts_txt", "애널리스트(올해/내년)", 130), ("updown", "30일 상향/하향", 105),
     ("surprise_last", "최근 서프라이즈", 105), ("q_growth", "분기EPS%", 80), ("rs", "RS", 45),
     ("peg", "PEG(예상)", 75), ("from_high", "52주 고점대비", 95), ("ret_1m", "1개월 수익률", 90),
@@ -33,7 +34,7 @@ AAII_COLS = [
 RANK_COLS = [
     ("rank", "순위", 45), ("market", "시장", 65), ("code", "코드", 80), ("name", "종목명", 170),
     ("price", "현재가", 90), ("score", "모멘텀 점수", 85), ("score_detail", "점수 내역", 330),
-    ("aaii_txt", "AAII 5% 조건", 220), ("fy1_rev30", "올해 전망 30일", 100), ("fy2_rev30", "내년 전망 30일", 100),
+    ("aaii_txt", "AAII 5% 조건", 220), ("trend_txt", "주가 추세", 150), ("fy1_rev30", "올해 전망 30일", 100), ("fy2_rev30", "내년 전망 30일", 100),
     ("analysts_txt", "애널리스트(올해/내년)", 130), ("updown", "30일 상향/하향", 105),
     ("surprise_last", "최근 서프라이즈", 105), ("surprise_beats", "4분기 상회", 75), ("q_growth", "분기EPS%", 80),
     ("q_growth_prev", "직전분기EPS%", 95), ("rs", "RS", 45), ("fwd_pe_calc", "예상PER", 70), ("peg", "PEG(예상)", 75),
@@ -42,6 +43,7 @@ RANK_COLS = [
 ALL_COLS = [
     ("market", "시장", 65), ("code", "코드", 80), ("name", "종목명", 170), ("score", "모멘텀 점수", 85),
     ("chk_0", "올해 +5%", 70), ("chk_1", "내년 +5%", 70), ("chk_2", "하향 0건", 70), ("chk_3", "애널리스트", 75),
+    ("trend_txt", "주가 추세", 150), ("rs", "RS", 45), ("above_200", "200일선 위", 80),
     ("aaii_fail", "탈락 사유", 380), ("fy1_rev30", "올해 전망 30일", 100), ("fy2_rev30", "내년 전망 30일", 100),
     ("analysts_txt", "애널리스트(올해/내년)", 130), ("updown", "30일 상향/하향", 105), ("error", "조회 오류", 200),
 ]
@@ -93,7 +95,7 @@ def fmt(key, row):
         return f"{int(v)}"
     if key == "score":
         return f"{v:.0f}"
-    if key == "fcf_ok":
+    if key in ("fcf_ok", "above_200"):
         return "O" if v else "X"
     return str(v)
 
@@ -115,6 +117,8 @@ def enrich(df: pd.DataFrame):
     df["updown"] = [ud(r) for r in recs]
     df["aaii_txt"] = ["✅ 충족" if r.get("aaii_pass") else ("✘ " + str(r.get("aaii_fail") or "")) for r in recs]
     df["fcf_ok"] = [None if _nan(r.get("fcf")) else r.get("fcf") > 0 for r in recs]
+    df["trend_txt"] = ["- (조건 꺼짐)" if not r.get("trend_on") else ("✔ 충족" if r.get("trend_ok")
+                       else "✘ " + str(r.get("trend_fail") or "")) for r in recs]
     if "code" not in df:
         df["code"] = df["ticker"]
     return df
@@ -183,6 +187,21 @@ class App(tk.Tk):
                      state="readonly").pack(side="left")
         ttk.Button(row2, text="조건 다시 적용(재조회 없이)", command=self.reapply).pack(side="left", padx=10)
 
+        row3 = ttk.Frame(self, padding=(8, 2))
+        row3.pack(fill="x")
+        self.var_trend = tk.BooleanVar(value=c.get("trend_on", False))
+        ttk.Checkbutton(row3, text="📈 주가 추세 조건 추가 (AAII 목록·점수 순위 모두 적용):",
+                        variable=self.var_trend).pack(side="left")
+        self.var_a200 = tk.BooleanVar(value=c.get("above_200", True))
+        ttk.Checkbutton(row3, text="주가 > 200일선", variable=self.var_a200).pack(side="left", padx=(8, 0))
+        ttk.Label(row3, text="   RS ≥").pack(side="left")
+        self.var_rs = tk.StringVar(value=str(c.get("min_rs", 70)))
+        ttk.Combobox(row3, textvariable=self.var_rs, values=["0", "50", "60", "70", "80", "90"], width=4,
+                     state="readonly").pack(side="left")
+        ttk.Label(row3, foreground="#777", text=(
+            "   ← 전망치가 올라도 주가가 무너지는 종목을 거름. 간이 검증 탭에서 '그때 추세 조건'을 걸었을 때의 결과도 확인 가능")).pack(
+            side="left")
+
         prog = ttk.Frame(self, padding=(8, 2))
         prog.pack(fill="x")
         self.pbar = ttk.Progressbar(prog, mode="determinate")
@@ -250,7 +269,8 @@ class App(tk.Tk):
         tree = ttk.Treeview(frame, columns=[c[0] for c in cols], show="headings", **({"height": height} if height else {}))
         for key, title, w in cols:
             tree.heading(key, text=title, command=lambda k=key, t=tree: self._sort(t, k, False))
-            anchor = "w" if key in ("name", "score_detail", "aaii_txt", "aaii_fail", "그룹", "sector", "error") else "center"
+            anchor = "w" if key in ("name", "score_detail", "aaii_txt", "aaii_fail", "그룹", "sector", "error",
+                                    "trend_txt") else "center"
             tree.column(key, width=w, minwidth=40, anchor=anchor, stretch=False)
         ys = ttk.Scrollbar(frame, orient="vertical", command=tree.yview)
         xs = ttk.Scrollbar(frame, orient="horizontal", command=tree.xview)
@@ -295,7 +315,7 @@ class App(tk.Tk):
         for i, r in df.iterrows():
             row = r.to_dict()
             vals = [fmt(k, row) for k, _, _ in tree.cols]
-            tag = tagfn(row) if tagfn else ("pass" if row.get("aaii_pass") else
+            tag = tagfn(row) if tagfn else ("pass" if row.get("final_pass") else
                                             "us" if row.get("market") == "US" else "kr")
             iid = f"r{i}"
             tree.insert("", "end", iid=iid, values=vals, tags=(tag,))
@@ -388,6 +408,9 @@ class App(tk.Tk):
         return {"min_rev": int(self.var_rev.get()) / 100, "min_analysts": int(self.var_an.get()),
                 "down_scope": "both" if self.var_down.get().startswith("올해·") else "fy1"}
 
+    def _trend_params(self):
+        return {"trend_on": self.var_trend.get(), "above_200": self.var_a200.get(), "min_rs": int(self.var_rs.get())}
+
     def start(self):
         if not (self.var_kr.get() or self.var_us.get()):
             messagebox.showwarning("알림", "국장 또는 미장을 하나 이상 선택하세요.")
@@ -397,7 +420,7 @@ class App(tk.Tk):
         self.busy = True
         self.btn.configure(state="disabled")
         o = dict(kr=self.var_kr.get(), us=self.var_us.get(), kr_n=int(self.var_kr_n.get()), ndx=self.var_ndx.get(),
-                 aaii=self._aaii_params(), top=int(self.var_top.get()))
+                 aaii=self._aaii_params(), trend=self._trend_params(), top=int(self.var_top.get()))
         threading.Thread(target=self._worker, args=(o,), daemon=True).start()
 
     def _worker(self, o):
@@ -414,7 +437,7 @@ class App(tk.Tk):
             log(f"총 {len(uni)}종목 — 종목당 애널리스트 데이터를 조회하므로 몇 분 걸립니다.")
             bidx = screener.download_prices(list(universe.BENCHMARKS.values()), log=log)
             self.bench = {k: bidx.get(v) for k, v in universe.BENCHMARKS.items()}
-            res, prices = em.run_scan(uni, aaii=o["aaii"], log=log, progress=prog)
+            res, prices = em.run_scan(uni, aaii=o["aaii"], trend=o["trend"], log=log, progress=prog)
             self.prices = prices
             val = em.validate(res, prices, self.bench)
             snap = em.save_snapshot(res)
@@ -429,31 +452,30 @@ class App(tk.Tk):
         if self.res.empty:
             messagebox.showinfo("알림", "먼저 스캔하세요.")
             return
-        p = self._aaii_params()
-        rows = []
-        for r in self.res.to_dict("records"):
-            ok, checks, fails = em.aaii_check(r, p)
-            r.update(aaii_pass=ok, aaii_fail=", ".join(fails), **{f"chk_{i}": v for i, v in enumerate(checks.values())})
-            r["covered"] = not _nan(r.get("analysts")) and r["analysts"] >= p["min_analysts"]
-            rows.append(r)
-        res = pd.DataFrame(rows).sort_values(["covered", "score"], ascending=[False, False]).reset_index(drop=True)
+        p, t = self._aaii_params(), self._trend_params()
+        res = em.apply_rules(self.res.to_dict("records"), p, t)
         self._show(res, None, int(self.var_top.get()))
+        tr = (f", 주가 추세 조건 {'200일선 위 · ' if t['above_200'] else ''}RS ≥ {t['min_rs']}" if t["trend_on"]
+              else ", 주가 추세 조건 끔")
         self.log(f"조건 다시 적용: 상향률 {p['min_rev']:.0%}, 애널리스트 {p['min_analysts']}명, "
-                 f"하향 0건 기준 {self.var_down.get()}")
+                 f"하향 0건 기준 {self.var_down.get()}{tr}")
 
     def _show(self, res, val, top):
         self.res = res
         df = enrich(res)
-        passed = df[df["aaii_pass"]].sort_values("score", ascending=False) if not df.empty else df
-        ranked = df[df["covered"]].head(top) if not df.empty else df
+        passed = df[df["final_pass"]].sort_values("score", ascending=False) if not df.empty else df
+        ranked = df[df["rank_ok"]].head(top) if not df.empty else df
         self._fill(self.t_aaii, passed)
         self._fill(self.t_rank, ranked, rank=True)
         self._fill(self.t_all, df)
         if val is not None:
             self._fill(self.t_val, val, tagfn=lambda r: "pos" if (r.get("초과수익") or 0) > 0 else "neg")
-        self._idle(f"완료: AAII 충족 {len(passed)} / 순위 대상 {int(df['covered'].sum()) if not df.empty else 0}")
+        n_aaii = int(df["aaii_pass"].sum()) if not df.empty else 0
+        on = bool(df["trend_on"].any()) if not df.empty else False
+        self._idle(f"완료: AAII 충족 {n_aaii}" + (f" → 추세까지 {len(passed)}" if on else "")
+                   + f" / 순위 대상 {int(df['rank_ok'].sum()) if not df.empty else 0}")
         self.nb.select(0)
-        msg = f"AAII 5% 상향 조건 충족: {len(passed)}종목"
+        msg = (f"AAII 5% 상향 조건 충족: {n_aaii}종목" + (f" → 주가 추세 조건까지 충족: {len(passed)}종목" if on else ""))
         if len(passed):
             msg += "\n\n" + "\n".join(f"• [{r['market']}] {r['name']} ({r['code']})  점수 {r['score']:.0f}  "
                                        f"올해 {fmt('fy1_rev30', r)} / 내년 {fmt('fy2_rev30', r)}"
@@ -497,7 +519,7 @@ class App(tk.Tk):
 
     # ------------------------------------------------------------------ 저장·종료
     def _collect(self):
-        p = self._aaii_params()
+        p = {**self._aaii_params(), **self._trend_params()}
         self.cfg.update(kr=self.var_kr.get(), us=self.var_us.get(), kr_n=self.var_kr_n.get(), ndx=self.var_ndx.get(),
                         top=self.var_top.get(), **p)
         return self.cfg
@@ -534,6 +556,11 @@ HELP = """[✅ AAII 5% 상향 — 미국개인투자자협회(AAII) '실적 전�
  → 조건 값은 상단에서 바꾸고 '조건 다시 적용'으로 재조회 없이 다시 거를 수 있음
  AAII가 발표한 이 전략의 추적 성과(연환산 22.2%, 1998~2026년 75%의 해에 S&P500 초과)는 미국 시장·AAII 방식 기준이며
  이 프로그램이 재현·검증한 수치가 아닙니다. (AAII는 매달 종목을 교체하는 가상 포트폴리오로 추적)
+
+[📈 주가 추세 조건 (선택)]
+ 켜면 'AAII 5% 상향' 목록과 '점수 순위' 모두에 추가로 적용: 주가 > 200일선(선택), RS 등급 ≥ 지정값(기본 70)
+ 전망치가 올라도 주가가 무너지고 있는 종목(시장이 그 기대를 믿지 않거나 다른 악재가 있는 경우)을 거르기 위한 옵션.
+ '조건 다시 적용'으로 재조회 없이 켜고 끌 수 있음. 간이 검증 탭에 '그때 추세 조건까지 걸었다면'의 결과도 표시.
 
 [🏆 실적 모멘텀 점수 (100점)]
  전망치 상향 30 : 올해·내년 전망 30일 변화율 각 10점(+5%에서 만점, 비례) + 하향 0건 5 + 상향 애널리스트 비율 5(50%에서 만점)

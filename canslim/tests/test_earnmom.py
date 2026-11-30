@@ -78,3 +78,43 @@ def test_tracking():
     summ, det = em.tracking(picks, prices, bench)
     assert abs(det.iloc[0]["수익률"] - 0.2) < 1e-9 and abs(det.iloc[0]["초과수익"] - 0.15) < 1e-9
     assert summ.iloc[0]["종목수"] == 1
+
+
+def test_trend_option():
+    r = base(above_200=True, rs=75)
+    assert em.trend_check(r, {"trend_on": False}) == (True, [])
+    assert em.trend_check(r, {"trend_on": True, "above_200": True, "min_rs": 70})[0]
+    ok, f = em.trend_check(base(above_200=False, rs=60), {"trend_on": True, "above_200": True, "min_rs": 70})
+    assert not ok and "주가 < 200일선" in f and "RS 60 < 70" in f
+    assert em.trend_check(base(above_200=False, rs=90), {"trend_on": True, "above_200": False, "min_rs": 70})[0]
+    ok, f = em.trend_check(base(above_200=None, rs=None), {"trend_on": True})
+    assert not ok and any("데이터 없음" in x for x in f)          # 데이터가 없으면 통과시키지 않음
+
+
+def test_apply_rules_final_pass_and_ranking():
+    good = {**base(ticker="G", above_200=True, rs=85), "score": 70}
+    fall = {**base(ticker="F", above_200=False, rs=10), "score": 90}       # 전망치↑ 주가↓
+    off = em.apply_rules([good, fall])
+    assert list(off["ticker"]) == ["F", "G"] and off["final_pass"].all()
+    on = em.apply_rules([good, fall], trend={"trend_on": True, "above_200": True, "min_rs": 70})
+    f = on.set_index("ticker")
+    assert f.loc["F", "aaii_pass"] and not f.loc["F", "final_pass"] and not f.loc["F", "rank_ok"]
+    assert f.loc["G", "final_pass"] and list(on["ticker"])[0] == "G"        # 순위에서도 추세 통과 종목 우선
+
+
+def test_validate_trend_groups():
+    idx = pd.bdate_range(end="2026-11-30", periods=400)
+    rows, prices = [], {}
+    for i in range(40):
+        t = f"T{i}"
+        uptrend = i % 2 == 0
+        pre = np.linspace(60, 100, 340) if uptrend else np.linspace(140, 100, 340)
+        c = np.r_[pre, np.linspace(100, 110 if uptrend else 95, 60)]
+        prices[t] = pd.DataFrame({"Close": c}, index=idx)
+        rows.append({"ticker": t, "market": "US", "fy1_eps_90d": 5.0, "fy1_eps_60d": 5.5, "fy1_eps_30d": 5.5,
+                     "fy2_eps_90d": 6.0, "fy2_eps_60d": 6.6, "fy2_eps_30d": 6.6})
+    v = em.validate(pd.DataFrame(rows), prices)
+    v60 = v[v["시점"] == "60일 전"].set_index("그룹")
+    good = v60.loc["  └ AAII형 + 그때 추세 조건(200일선 위·RS 70↑)"]
+    bad = v60.loc["  └ AAII형 중 그때 추세 조건 미달"]
+    assert good["초과수익"] > 0 > bad["초과수익"]

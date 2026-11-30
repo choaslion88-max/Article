@@ -23,6 +23,7 @@ import numpy as np
 import pandas as pd
 
 AAII_DEFAULT = {"min_rev": 0.05, "min_analysts": 5, "down_scope": "both"}   # down_scope: "both" | "fy1"
+TREND_DEFAULT = {"trend_on": False, "above_200": True, "min_rs": 70}       # 주가 추세 조건 (선택)
 
 
 def _num(x):
@@ -206,6 +207,53 @@ def aaii_check(r: dict, p: dict | None = None):
 
 
 # ======================================================================
+# 주가 추세 조건 (선택) — 전망치가 올라도 주가가 무너지는 종목을 거르기 위한 옵션
+# ======================================================================
+def trend_check(r: dict, p: dict | None = None):
+    """반환 (통과 여부, 탈락 사유 목록). 옵션이 꺼져 있으면 항상 통과."""
+    p = {**TREND_DEFAULT, **(p or {})}
+    if not p.get("trend_on"):
+        return True, []
+    fails = []
+    if p.get("above_200"):
+        a = r.get("above_200")
+        if a is None or (isinstance(a, float) and np.isnan(a)):
+            fails.append("200일선 데이터 없음")
+        elif not a:
+            fails.append("주가 < 200일선")
+    m = int(p.get("min_rs") or 0)
+    if m:
+        rs = r.get("rs")
+        if _missing(rs):
+            fails.append("RS 데이터 없음")
+        elif rs < m:
+            fails.append(f"RS {int(rs)} < {m}")
+    return (not fails), fails
+
+
+def apply_rules(rows: list[dict], aaii: dict | None = None, trend: dict | None = None):
+    """AAII 조건·추세 조건·커버리지 판정을 (재)적용해 정렬된 DataFrame 반환. 재조회 없이 조건만 바꿀 때도 사용."""
+    aaii = {**AAII_DEFAULT, **(aaii or {})}
+    out = []
+    for r in rows:
+        r = dict(r)
+        ok, checks, fails = aaii_check(r, aaii)
+        r["aaii_pass"], r["aaii_fail"] = ok, ", ".join(fails)
+        r.update({f"chk_{i}": v for i, v in enumerate(checks.values())})
+        t_ok, t_fails = trend_check(r, trend)
+        r["trend_ok"], r["trend_fail"] = t_ok, ", ".join(t_fails)
+        r["trend_on"] = bool((trend or {}).get("trend_on"))
+        r["final_pass"] = ok and t_ok
+        r["covered"] = not _missing(r.get("analysts")) and r["analysts"] >= aaii["min_analysts"]
+        r["rank_ok"] = r["covered"] and t_ok
+        out.append(r)
+    df = pd.DataFrame(out)
+    if not df.empty:
+        df = df.sort_values(["rank_ok", "score"], ascending=[False, False]).reset_index(drop=True)
+    return df
+
+
+# ======================================================================
 # 실적 모멘텀 점수 (100점)
 # ======================================================================
 WEIGHTS = {"전망상향": 30, "EPS성장": 20, "서프라이즈": 20, "상대강도": 15, "밸류": 10, "재무": 5}
@@ -275,8 +323,8 @@ def score(r: dict, min_analysts=5):
 # ======================================================================
 # 스캔
 # ======================================================================
-def run_scan(universe: list[dict], *, aaii: dict | None = None, log=print, progress=None, prices=None,
-             fetch_fn=None):
+def run_scan(universe: list[dict], *, aaii: dict | None = None, trend: dict | None = None, log=print,
+             progress=None, prices=None, fetch_fn=None):
     """반환 (결과 DataFrame, prices dict)."""
     import screener
     fetch_fn = fetch_fn or fetch_all
@@ -298,6 +346,7 @@ def run_scan(universe: list[dict], *, aaii: dict | None = None, log=print, progr
             r["ret_1m"] = c.iloc[-1] / c.iloc[-22] - 1 if len(c) > 22 else None
             r["from_high"] = c.iloc[-1] / c.iloc[-252:].max() - 1
             r["above_200"] = bool(c.iloc[-1] > c.rolling(200).mean().iloc[-1]) if len(c) >= 200 else None
+            r["above_50"] = bool(c.iloc[-1] > c.rolling(50).mean().iloc[-1]) if len(c) >= 50 else None
             r["data_date"] = str(df.index[-1])[:10]
         rows.append(r)
     for grp in ("KR", "US"):
@@ -313,19 +362,13 @@ def run_scan(universe: list[dict], *, aaii: dict | None = None, log=print, progr
         if r.get("name") == r["ticker"] and d.get("yname"):
             r["name"] = d["yname"]
         add_metrics(r)
-        ok, checks, fails = aaii_check(r, aaii)
-        r["aaii_pass"] = ok
-        r["aaii_fail"] = ", ".join(fails)
-        r.update({f"chk_{i}": v for i, v in enumerate(checks.values())})
-        r["aaii_checks"] = checks
         total, pts, detail = score(r)
         r["score"], r["score_detail"] = total, detail
         r.update({f"pt_{k}": v for k, v in pts.items()})
-        r["covered"] = not _missing(r.get("analysts")) and r["analysts"] >= (aaii or AAII_DEFAULT).get("min_analysts", 5)
         out.append(r)
-    df = pd.DataFrame(out)
-    if not df.empty:
-        df = df.sort_values(["covered", "score"], ascending=[False, False]).reset_index(drop=True)
+    df = apply_rules(out, aaii, trend)
+    if (trend or {}).get("trend_on") and not df.empty:
+        log(f"주가 추세 조건 적용: AAII 충족 {int(df['aaii_pass'].sum())} → 추세까지 충족 {int(df['final_pass'].sum())}종목")
     log(f"완료: AAII 조건 충족 {int(df['aaii_pass'].sum()) if not df.empty else 0}종목, "
         f"커버리지(애널리스트 {(aaii or AAII_DEFAULT).get('min_analysts', 5)}명↑) {int(df['covered'].sum()) if not df.empty else 0}종목")
     return df, prices
@@ -341,6 +384,19 @@ def _ret_since(df, days):
     t0 = c.index[-1] - pd.Timedelta(days=days)
     p0 = c.asof(t0)
     return None if _missing(p0) or p0 <= 0 else float(c.iloc[-1] / p0 - 1)
+
+
+def _trend_at(df, days):
+    """days 일 전 시점의 (200일선 위 여부, RS 원점수) — 그 시점까지의 가격만 사용."""
+    import screener
+    if df is None or len(df) < 260:
+        return None, np.nan
+    c = df["Close"].astype(float)
+    c0 = c[c.index <= c.index[-1] - pd.Timedelta(days=days)]
+    if len(c0) < 253:
+        return None, np.nan
+    above = bool(c0.iloc[-1] > c0.iloc[-200:].mean())
+    return above, screener.rs_raw(c0)
 
 
 def validate(res: pd.DataFrame, prices: dict, bench: dict | None = None):
@@ -361,6 +417,9 @@ def validate(res: pd.DataFrame, prices: dict, bench: dict | None = None):
         d["r1"] = [revision(x, y) for x, y in zip(d.get(f"fy1_eps_{a}"), d.get(f"fy1_eps_{b}"))]
         d["r2"] = [revision(x, y) for x, y in zip(d.get(f"fy2_eps_{a}"), d.get(f"fy2_eps_{b}"))]
         d["fwd"] = [_ret_since(prices.get(t), days) for t in d["ticker"]]
+        past = [_trend_at(prices.get(t), days) for t in d["ticker"]]
+        d["above200_then"] = [x[0] for x in past]
+        d["rs_raw_then"] = [x[1] for x in past]
         d = d[d["fwd"].notna() & d["r1"].notna() & d["r2"].notna()]
         for grp, label in (("KR", "국장"), ("US", "미장")):
             g = d[(d["market"] == "US") == (grp == "US")]
@@ -368,6 +427,8 @@ def validate(res: pd.DataFrame, prices: dict, bench: dict | None = None):
                 continue
             base = g["fwd"].mean()
             avg_rev = (g["r1"] + g["r2"]) / 2
+            rs_then = g["rs_raw_then"].rank(pct=True) * 99           # 그 시점의 RS 등급 (같은 시장 내 백분위)
+            trend_then = (g["above200_then"] == True) & (rs_then >= 70)  # noqa: E712
 
             def row(mask, name):
                 s = g[mask]
@@ -376,7 +437,11 @@ def validate(res: pd.DataFrame, prices: dict, bench: dict | None = None):
                 rows.append({"시점": f"{days}일 전", "시장": label, "그룹": name, "종목 수": len(s),
                              "이후 평균 수익률": s["fwd"].mean(), "유니버스 평균": base,
                              "초과수익": s["fwd"].mean() - base, "승률(유니버스 평균 초과)": (s["fwd"] > base).mean()})
-            row((g["r1"] >= 0.05) & (g["r2"] >= 0.05), "그때 올해·내년 전망 +5%↑ (AAII형)")
+            aaii_then = (g["r1"] >= 0.05) & (g["r2"] >= 0.05)
+            row(aaii_then, "그때 올해·내년 전망 +5%↑ (AAII형)")
+            row(aaii_then & trend_then, "  └ AAII형 + 그때 추세 조건(200일선 위·RS 70↑)")
+            row(aaii_then & ~trend_then, "  └ AAII형 중 그때 추세 조건 미달")
+            row(trend_then, "그때 추세 조건만 충족 (전망치 무관)")
             row((g["r1"] > 0) & (g["r2"] > 0) & ~((g["r1"] >= 0.05) & (g["r2"] >= 0.05)), "그때 상향 (5% 미만)")
             row((g["r1"] <= 0) | (g["r2"] <= 0), "그때 하향 또는 변화 없음")
             q = pd.qcut(avg_rev.rank(method="first"), 5, labels=False)
@@ -417,9 +482,12 @@ def record_picks(res: pd.DataFrame, top_n=30, when: dt.datetime | None = None):
     when = when or dt.datetime.now()
     if res.empty:
         return 0
-    cov = res[res["covered"]]
-    picks = pd.concat([res[res["aaii_pass"]].assign(list="AAII 5% 상향"),
-                       cov.head(top_n).assign(list=f"점수 상위 {top_n}")])
+    cov = res[res["rank_ok"]] if "rank_ok" in res else res[res["covered"]]
+    on = bool(res["trend_on"].any()) if "trend_on" in res else False
+    tag = " +추세" if on else ""
+    passed = res[res["final_pass"]] if "final_pass" in res else res[res["aaii_pass"]]
+    picks = pd.concat([passed.assign(list=f"AAII 5% 상향{tag}"),
+                       cov.head(top_n).assign(list=f"점수 상위 {top_n}{tag}")])
     if picks.empty:
         return 0
     rec = picks[["ticker", "name", "market", "price", "score", "list"]].assign(date=when.strftime("%Y-%m-%d"))
@@ -468,7 +536,7 @@ def tracking(picks: pd.DataFrame, prices: dict, bench: dict):
 
 def load_settings():
     path = os.path.join(data_dir(), "settings.json")
-    d = {"kr": True, "us": True, "kr_n": "300", "ndx": True, "top": "30", **{k: v for k, v in AAII_DEFAULT.items()}}
+    d = {"kr": True, "us": True, "kr_n": "300", "ndx": True, "top": "30", **AAII_DEFAULT, **TREND_DEFAULT}
     try:
         with open(path, encoding="utf-8") as f:
             d.update(json.load(f))
