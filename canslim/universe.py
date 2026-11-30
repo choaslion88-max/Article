@@ -1,0 +1,141 @@
+"""종목 유니버스(국장/미장) 로딩.
+
+1순위: FinanceDataReader 로 실시간 상장종목 목록을 받아옴
+2순위(실패 시): 아래 내장 목록 사용
+"""
+from __future__ import annotations
+
+# ---------------------------------------------------------------- 국장 내장 목록
+KR_FALLBACK = [
+    # (코드, 이름, 시장)
+    ("005930", "삼성전자", "KOSPI"), ("000660", "SK하이닉스", "KOSPI"),
+    ("373220", "LG에너지솔루션", "KOSPI"), ("207940", "삼성바이오로직스", "KOSPI"),
+    ("005380", "현대차", "KOSPI"), ("000270", "기아", "KOSPI"),
+    ("068270", "셀트리온", "KOSPI"), ("105560", "KB금융", "KOSPI"),
+    ("055550", "신한지주", "KOSPI"), ("035420", "NAVER", "KOSPI"),
+    ("005490", "POSCO홀딩스", "KOSPI"), ("012330", "현대모비스", "KOSPI"),
+    ("028260", "삼성물산", "KOSPI"), ("035720", "카카오", "KOSPI"),
+    ("051910", "LG화학", "KOSPI"), ("006400", "삼성SDI", "KOSPI"),
+    ("003670", "포스코퓨처엠", "KOSPI"), ("086790", "하나금융지주", "KOSPI"),
+    ("032830", "삼성생명", "KOSPI"), ("012450", "한화에어로스페이스", "KOSPI"),
+    ("329180", "HD현대중공업", "KOSPI"), ("009540", "HD한국조선해양", "KOSPI"),
+    ("042660", "한화오션", "KOSPI"), ("034020", "두산에너빌리티", "KOSPI"),
+    ("010130", "고려아연", "KOSPI"), ("015760", "한국전력", "KOSPI"),
+    ("017670", "SK텔레콤", "KOSPI"), ("030200", "KT", "KOSPI"),
+    ("066570", "LG전자", "KOSPI"), ("003550", "LG", "KOSPI"),
+    ("034730", "SK", "KOSPI"), ("096770", "SK이노베이션", "KOSPI"),
+    ("011200", "HMM", "KOSPI"), ("009150", "삼성전기", "KOSPI"),
+    ("018260", "삼성에스디에스", "KOSPI"), ("010140", "삼성중공업", "KOSPI"),
+    ("064350", "현대로템", "KOSPI"), ("047810", "한국항공우주", "KOSPI"),
+    ("267260", "HD현대일렉트릭", "KOSPI"), ("298040", "효성중공업", "KOSPI"),
+    ("010120", "LS ELECTRIC", "KOSPI"), ("000810", "삼성화재", "KOSPI"),
+    ("316140", "우리금융지주", "KOSPI"), ("138040", "메리츠금융지주", "KOSPI"),
+    ("259960", "크래프톤", "KOSPI"), ("352820", "하이브", "KOSPI"),
+    ("323410", "카카오뱅크", "KOSPI"), ("000100", "유한양행", "KOSPI"),
+    ("128940", "한미약품", "KOSPI"), ("090430", "아모레퍼시픽", "KOSPI"),
+    ("271560", "오리온", "KOSPI"), ("097950", "CJ제일제당", "KOSPI"),
+    ("004020", "현대제철", "KOSPI"), ("011170", "롯데케미칼", "KOSPI"),
+    ("036570", "엔씨소프트", "KOSPI"), ("251270", "넷마블", "KOSPI"),
+    ("402340", "SK스퀘어", "KOSPI"), ("006800", "미래에셋증권", "KOSPI"),
+    ("024110", "기업은행", "KOSPI"), ("033780", "KT&G", "KOSPI"),
+    ("003490", "대한항공", "KOSPI"), ("086280", "현대글로비스", "KOSPI"),
+    ("000720", "현대건설", "KOSPI"), ("028050", "삼성E&A", "KOSPI"),
+    ("272210", "한화시스템", "KOSPI"), ("079550", "LIG넥스원", "KOSPI"),
+    ("278470", "에이피알", "KOSPI"), ("003230", "삼양식품", "KOSPI"),
+    ("247540", "에코프로비엠", "KOSDAQ"), ("086520", "에코프로", "KOSDAQ"),
+    ("196170", "알테오젠", "KOSDAQ"), ("028300", "HLB", "KOSDAQ"),
+    ("403870", "HPSP", "KOSDAQ"), ("058470", "리노공업", "KOSDAQ"),
+    ("357780", "솔브레인", "KOSDAQ"), ("039030", "이오테크닉스", "KOSDAQ"),
+    ("141080", "리가켐바이오", "KOSDAQ"), ("145020", "휴젤", "KOSDAQ"),
+    ("214150", "클래시스", "KOSDAQ"), ("277810", "레인보우로보틱스", "KOSDAQ"),
+    ("240810", "원익IPS", "KOSDAQ"), ("036930", "주성엔지니어링", "KOSDAQ"),
+    ("263750", "펄어비스", "KOSDAQ"), ("293490", "카카오게임즈", "KOSDAQ"),
+    ("041510", "에스엠", "KOSDAQ"), ("035900", "JYP Ent.", "KOSDAQ"),
+    ("122870", "와이지엔터테인먼트", "KOSDAQ"), ("112040", "위메이드", "KOSDAQ"),
+    ("298380", "에이비엘바이오", "KOSDAQ"), ("087010", "펩트론", "KOSDAQ"),
+    ("095340", "ISC", "KOSDAQ"), ("064760", "티씨케이", "KOSDAQ"),
+    ("214450", "파마리서치", "KOSDAQ"), ("000250", "삼천당제약", "KOSDAQ"),
+    ("237690", "에스티팜", "KOSDAQ"), ("348370", "엔켐", "KOSDAQ"),
+]
+
+# ---------------------------------------------------------------- 미장 내장 목록
+US_FALLBACK = """
+AAPL MSFT NVDA AMZN GOOGL META AVGO TSLA BRK-B LLY JPM V UNH XOM MA COST HD PG JNJ
+NFLX WMT ABBV CRM BAC ORCL CVX MRK KO AMD PEP ADBE TMO LIN ACN MCD CSCO ABT WFC
+GE DHR IBM PM TXN QCOM INTU CAT AMGN VZ ISRG NOW UBER GS SPGI AXP BKNG RTX NEE
+PGR T LOW HON UNP MS ETN BLK SYK PLTR ANET PANW CRWD KLAC LRCX AMAT MU ADI SNPS
+CDNS MRVL FTNT DASH APP VRT AXON TTD DDOG ZS NET SNOW SHOP MELI COIN HOOD RBLX
+CEG VST GEV NRG TPL DECK LULU CMG ORLY AZO TJX SBUX NKE DE BA LMT NOC GD
+SMCI DELL HPE ARM ASML TSM CELH ELF ONON DKNG ANF FICO MSTR SOFI AFRM
+""".split()
+
+NASDAQ100 = """
+AAPL MSFT NVDA AMZN GOOGL GOOG META AVGO TSLA COST NFLX ASML AMD PEP TMUS ADBE
+CSCO LIN QCOM INTU TXN ISRG AMGN AMAT CMCSA BKNG HON VRTX PANW ADP MU ADI LRCX
+GILD SBUX KLAC MELI REGN MDLZ INTC CTAS SNPS CDNS PYPL CRWD MAR ORLY CEG ABNB
+FTNT MRVL ROP DASH WDAY ADSK CSX PCAR CHTR NXPI MNST CPRT AEP PAYX ROST TTD FAST
+KDP ODFL DDOG EA BKR VRSK KHC EXC CTSH XEL GEHC LULU IDXX CCEP FANG ZS TEAM ANSS
+DXCM CSGP ON MCHP BIIB CDW TTWO WBD GFS ARM PLTR APP AXON MSTR SHOP AZN PDD
+""".split()
+
+
+def _clean_us(sym: str) -> str:
+    return str(sym).strip().upper().replace(".", "-")
+
+
+def load_kr(top_n: int = 300, log=print):
+    """국장: 시가총액 상위 top_n 종목. 반환: [{ticker, code, name, market}]"""
+    try:
+        import FinanceDataReader as fdr
+        df = fdr.StockListing("KRX")
+        df = df[df["Market"].isin(["KOSPI", "KOSDAQ", "KOSDAQ GLOBAL"])]
+        # 우선주/스팩/리츠 등 제외 (보통주 코드는 끝자리 0)
+        df = df[df["Code"].astype(str).str.match(r"^\d{5}0$")]
+        df = df[~df["Name"].astype(str).str.contains("스팩|리츠|ETN|우$|우B$", regex=True)]
+        if "Marcap" in df.columns:
+            df = df.sort_values("Marcap", ascending=False)
+        df = df.head(top_n)
+        out = []
+        for _, r in df.iterrows():
+            mk = "KOSPI" if r["Market"] == "KOSPI" else "KOSDAQ"
+            suffix = ".KS" if mk == "KOSPI" else ".KQ"
+            out.append({"ticker": f"{r['Code']}{suffix}", "code": str(r["Code"]),
+                        "name": str(r["Name"]), "market": mk})
+        if out:
+            log(f"[국장] KRX 상장목록 로드: 시총 상위 {len(out)}종목")
+            return out
+    except Exception as e:  # noqa: BLE001
+        log(f"[국장] KRX 목록 로드 실패 → 내장 목록 사용 ({e.__class__.__name__})")
+    out = []
+    for code, name, mk in KR_FALLBACK[:top_n]:
+        suffix = ".KS" if mk == "KOSPI" else ".KQ"
+        out.append({"ticker": f"{code}{suffix}", "code": code, "name": name, "market": mk})
+    log(f"[국장] 내장 목록 {len(out)}종목")
+    return out
+
+
+def load_us(include_ndx: bool = True, log=print):
+    """미장: S&P500 (+ 나스닥100). 반환: [{ticker, code, name, market}]"""
+    syms: dict[str, str] = {}
+    try:
+        import FinanceDataReader as fdr
+        df = fdr.StockListing("S&P500")
+        for _, r in df.iterrows():
+            syms[_clean_us(r["Symbol"])] = str(r.get("Name", r["Symbol"]))
+        log(f"[미장] S&P500 목록 로드: {len(syms)}종목")
+    except Exception as e:  # noqa: BLE001
+        log(f"[미장] S&P500 목록 로드 실패 → 내장 목록 사용 ({e.__class__.__name__})")
+        for s in US_FALLBACK:
+            syms[s] = s
+    if include_ndx:
+        for s in NASDAQ100:
+            syms.setdefault(s, s)
+    return [{"ticker": t, "code": t, "name": n, "market": "US"} for t, n in syms.items()]
+
+
+BENCHMARKS = {
+    "KOSPI": "^KS11",
+    "KOSDAQ": "^KQ11",
+    "US": "^GSPC",
+    "NASDAQ": "^IXIC",
+}

@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+canslim/build/
+canslim/dist/
+*.spec
+.pytest_cache/
