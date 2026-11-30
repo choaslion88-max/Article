@@ -13,7 +13,8 @@
    - 피벗 근접   : 피벗 아래 5% 이내 → 돌파 시 매수 감시
    - 베이스 형성 중 / 베이스 없음(신고가 진행) / 베이스 너무 깊음
 3. 손절가 = 피벗 -7%, 1차 목표 = 피벗 +20%  (오닐: 7~8% 손절, 20~25% 익절)
-4. 최종 판단: 시장(M)이 '상승 추세' 또는 '상승 전환 확인(팔로스루)'일 때만 매수 가능
+4. 최종 판단 '🟢 지금 매수!' = 매수 구간 + 시장(M) '상승 추세'/'상승 전환 확인(팔로스루)'
+   + 주가 > 50일선 > 200일선 + RS 80 이상 (5년 백테스트에서 이 조건일 때 지수 대비 초과수익이 뚜렷)
 """
 from __future__ import annotations
 
@@ -49,7 +50,37 @@ def _base_at(h, l, end, lookback, max_depth):
     return pivot, pk, depth
 
 
-def analyze(df: pd.DataFrame):
+TIERS = ((195, 0.50, "장기"), (65, 0.25, "단기"))
+
+
+def breakout_at(h, l, c, i):
+    """bar i 종가가 직전 베이스의 피벗을 처음 돌파했는가. 반환 (pivot, peak_idx, depth, kind) 또는 None.
+    라이브 판정과 백테스트가 같은 함수를 쓴다."""
+    if i < 1:
+        return None
+    for lb, md, kind in TIERS:
+        b = _base_at(h, l, i, lb, md)
+        if b and c[i] > b[0] and c[i - 1] <= b[0] * 1.0001:
+            return (*b, kind)
+    return None
+
+
+def rs_line_flag(c: pd.Series, bench: pd.Series | None):
+    """RS선(종목/지수) 52주 신고가 여부. '선행' = RS선은 신고가인데 주가는 아직 고점 아래(오닐의 강력한 신호)."""
+    if bench is None or len(bench) < 200:
+        return None
+    b = bench.reindex(c.index).ffill()
+    rs = (c / b).dropna()
+    if len(rs) < 200:
+        return None
+    win = rs.iloc[-252:]
+    if rs.iloc[-1] < win.max() * 0.995:
+        return ""
+    price_hi = c.iloc[-252:].max()
+    return "선행★" if c.iloc[-1] < price_hi * 0.97 else "신고가"
+
+
+def analyze(df: pd.DataFrame, region: str = "KR", bench: pd.Series | None = None, now_utc=None):
     if df is None or len(df) < 120:
         return {"bp_status": "데이터 부족"}
     h = df["High"].astype(float).values if "High" in df else df["Close"].astype(float).values
@@ -59,20 +90,26 @@ def analyze(df: pd.DataFrame):
     t = len(c) - 1
     vol50 = pd.Series(v).rolling(50).mean().shift(1).values  # 당일 제외 50일 평균
 
-    tiers = ((195, 0.50, "장기"), (65, 0.25, "단기"))
+    # 장중이면 오늘 거래량을 하루 전체 예상치로 환산
+    import session
+    vf = session.intraday_factor(region, df.index[-1], now_utc)
+    v = v.copy()
+    if vf:
+        v[t] = v[t] / vf
+
+    out = {"vol_est": bool(vf)}
+    rl = rs_line_flag(df["Close"].astype(float), bench)
+    if rl is not None:
+        out["rs_line"] = rl
 
     # --- 1) 최근 10일 내 돌파 이벤트 (가장 최근 것)
     event = None
     for i in range(t, max(t - 10, 60), -1):
-        for lb, md, kind in tiers:
-            b = _base_at(h, l, i, lb, md)
-            if b and c[i] > b[0] and c[i - 1] <= b[0] * 1.0001:
-                event = (i, *b, kind)
-                break
-        if event:
+        b = breakout_at(h, l, c, i)
+        if b:
+            event = (i, *b)
             break
 
-    out = {}
     if event:
         i, pivot, pk, depth, kind = event
         volr = v[i] / vol50[i] if vol50[i] and vol50[i] > 0 else np.nan
@@ -91,7 +128,7 @@ def analyze(df: pd.DataFrame):
             st = "돌파(거래량 부족)"
     else:
         base = None
-        for lb, md, kind in tiers:
+        for lb, md, kind in TIERS:
             base = _base_at(h, l, t + 1, lb, md)
             if base:
                 break
@@ -101,10 +138,10 @@ def analyze(df: pd.DataFrame):
             out.update(pivot=pivot, base_weeks=(t + 1 - pk) / 5, base_depth=depth, ext=ext, base_kind=kind)
             st = "피벗 근접" if ext >= -0.05 else "베이스 형성 중"
         else:
-            # 최근 25일 안에 고점이 있으면 → 베이스 없이 상승 중, 아니면 너무 깊음
+            # 최근 25일 안에 고점이 있으면 → 베이스 없이 상승 중, 아니면 너무 깊음.
+            # 유효한 베이스가 없으므로 피벗·손절·목표가를 제시하지 않는다 (고점 대비 거리만 참고용).
             pk = max(0, t - 195) + int(np.argmax(h[max(0, t - 195):t + 1]))
-            pivot = h[pk]
-            out.update(pivot=pivot, ext=c[t] / pivot - 1)
+            out.update(from_pivot_high=c[t] / h[pk] - 1)
             st = "베이스 없음" if t - pk < MIN_BASE else "베이스 너무 깊음"
 
     out["bp_status"] = st
@@ -116,12 +153,25 @@ def analyze(df: pd.DataFrame):
     return out
 
 
-def action(bp: dict, market: dict | None):
+MIN_RS_BUY = 80   # 백테스트(5년): RS 80↑ + 상승추세 조건에서 초과수익이 뚜렷 → 지금 매수 필수 조건
+
+
+def strong_stock(row: dict | None):
+    """지금 매수의 종목 조건: 주가 > 50일선 > 200일선 & RS 80 이상. 정보가 없으면 None."""
+    if not row or row.get("ma50") is None or row.get("rs") is None:
+        return None
+    return bool(row["price"] > row["ma50"] > row["ma200"] and row["rs"] >= MIN_RS_BUY)
+
+
+def action(bp: dict, market: dict | None, row: dict | None = None):
     st = bp.get("bp_status")
     state = (market or {}).get("state", "")
     buy_ok = (market or {}).get("buy_ok", False)
     if st == "매수 구간":
         if buy_ok:
+            strong = strong_stock(row)
+            if strong is False:
+                return "🟡 약한 신호(RS·추세 부족)"
             return BUY_NOW
         if state.startswith("조정"):
             return "⚠ 시장 조정 — 소량만"
@@ -135,12 +185,16 @@ def action(bp: dict, market: dict | None):
     return "-"
 
 
-def annotate(rows: list[dict], prices: dict, markets: dict):
+def annotate(rows: list[dict], prices: dict, markets: dict, bench: dict | None = None):
     """rows 각 종목에 매수 시점 정보 추가 (in-place)."""
+    import session
+    bench = bench or {}
     for r in rows:
-        bp = analyze(prices.get(r["ticker"]))
+        b = bench.get(r["market"])
+        bp = analyze(prices.get(r["ticker"]), session.region_of(r["market"]),
+                     b["Close"] if b is not None else None)
         r.update(bp)
-        r["action"] = action(bp, markets.get(r["market"]))
+        r["action"] = action(bp, markets.get(r["market"]), r)
         r["bp_rank"] = PRIORITY.get(bp.get("bp_status"), 9)
     return rows
 

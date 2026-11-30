@@ -22,6 +22,8 @@ import pandas as pd
 
 import buypoint
 
+RS_REF: dict[str, np.ndarray] = {}   # 지역별 최근 스캔의 RS 원점수 분포 (관심종목 RS 등급 계산용)
+
 MIN_BARS = 260           # 약 1년 이상의 일봉 필요
 MIN_VALUE = {"US": 5e6, "KOSPI": 1e9, "KOSDAQ": 1e9}  # 50일 평균 거래대금 하한 ($ / 원)
 
@@ -217,11 +219,12 @@ def _eps_row(stmt: pd.DataFrame | None):
     return None
 
 
-def fundamentals(ticker: str):
+def _fundamentals_yahoo(ticker: str):
     import yfinance as yf
     tk = yf.Ticker(ticker)
-    res = {"q_growth": None, "q_growth_prev": None, "a_growth": None,
-           "rev_growth": None, "inst": None, "name": None}
+    res = {"q_growth": None, "q_growth_prev": None, "a_growth": None, "rev_growth": None,
+           "eps_est_growth": None, "inst": None, "name": None, "sector": None,
+           "target_price": None, "fin_src": "Yahoo"}
     try:
         q = _eps_row(tk.quarterly_income_stmt)
         if q is not None:
@@ -233,13 +236,9 @@ def fundamentals(ticker: str):
         pass
     try:
         a = _eps_row(tk.income_stmt)
-        if a is not None and len(a) >= 2:
-            n = min(3, len(a) - 1)
-            new, old = a.iloc[-1], a.iloc[-1 - n]
-            if old > 0 and new > 0:
-                res["a_growth"] = (new / old) ** (1 / n) - 1
-            else:
-                res["a_growth"] = _growth(new, old)
+        if a is not None:
+            import krfin
+            res["a_growth"] = krfin.annual_growth([float(x) for x in a.values])
     except Exception:  # noqa: BLE001
         pass
     try:
@@ -252,10 +251,31 @@ def fundamentals(ticker: str):
             res["rev_growth"] = float(info["revenueGrowth"])
         if info.get("heldPercentInstitutions") is not None:
             res["inst"] = float(info["heldPercentInstitutions"])
+        fe, te = info.get("forwardEps"), info.get("trailingEps")
+        if fe is not None and te is not None:
+            res["eps_est_growth"] = _growth(float(fe), float(te))
+        if info.get("targetMeanPrice"):
+            res["target_price"] = float(info["targetMeanPrice"])
+        res["sector"] = info.get("sector")
         res["name"] = info.get("shortName") or info.get("longName")
     except Exception:  # noqa: BLE001
         pass
     return res
+
+
+def fundamentals(ticker: str):
+    """국장(.KS/.KQ)은 네이버 우선 → 빈 값만 Yahoo 로 보충. 미장은 Yahoo."""
+    if ticker.endswith((".KS", ".KQ")):
+        import krfin
+        res = krfin.fundamentals_kr(ticker[:6])
+        if res.get("q_growth") is None or res.get("a_growth") is None:
+            y = _fundamentals_yahoo(ticker)
+            for k, v in y.items():
+                if res.get(k) is None and v is not None and k != "fin_src":
+                    res[k] = v
+                    res["fin_src"] = "네이버+Yahoo"
+        return res
+    return _fundamentals_yahoo(ticker)
 
 
 def fetch_fundamentals(tickers, workers=8, progress=None):
@@ -304,11 +324,19 @@ def score_leader(r: dict, m_score: float):
     rs = r.get("rs") or 0
     s += 25 if rs >= 90 else 18 if rs >= 80 else 10 if rs >= 70 else 0
     flags["L"] = _flag(rs >= 80)
-    # I (5)
-    inst = r.get("inst")
-    if inst is not None:
-        s += 5 if 0.2 <= inst <= 0.9 else 2
-    flags["I"] = _flag(None if inst is None else inst >= 0.2)
+    # I (5) — 미장: 기관 보유비율 / 국장: 외국인 보유율 + 최근 외국인·기관 순매수
+    inst, flow = r.get("inst"), r.get("flow_net")
+    if r.get("market") == "US":
+        if inst is not None:
+            s += 5 if 0.2 <= inst <= 0.9 else 2
+        flags["I"] = _flag(None if inst is None else inst >= 0.2)
+    else:
+        ok = None
+        if inst is not None or flow is not None:
+            pts = (3 if (inst or 0) >= 0.10 else 1) + (2 if (flow or 0) > 0 else 0)
+            s += pts
+            ok = pts >= 4 or (flow or 0) > 0
+        flags["I"] = _flag(ok)
     # M (10)
     s += 10 * m_score
     flags["M"] = _flag(m_score >= 0.8)
@@ -336,6 +364,8 @@ def score_turnaround(r: dict, m_score: float):
         s += 10; sig.append("EPS 가속" if qp is not None else "EPS 증가")
     if r["ud_ratio"] >= 1.1:
         s += 5; sig.append("매집 거래량")
+    if (r.get("flow_net") or 0) > 0:
+        sig.append(f"외국인·기관 순매수({r.get('flow_days')})")
     s += 5 * m_score
     return round(s, 1), ", ".join(sig)
 
@@ -343,8 +373,15 @@ def score_turnaround(r: dict, m_score: float):
 # ======================================================================
 # 전체 실행
 # ======================================================================
+def rs_from_ref(raw, region: str):
+    ref = RS_REF.get(region)
+    if ref is None or len(ref) < 20 or raw is None or np.isnan(raw):
+        return None
+    return int(max(1, min(99, round(np.searchsorted(ref, raw) / len(ref) * 99))))
+
+
 def run_scan(universe: list[dict], bench: dict[str, pd.DataFrame], *, top_n=30,
-             log=print, progress=None, fundamentals_fn=None, prices=None):
+             log=print, progress=None, fundamentals_fn=None, prices=None, store: dict | None = None):
     """universe: [{ticker, code, name, market}], 반환: (leaders_df, turnaround_df)"""
     fundamentals_fn = fundamentals_fn or fetch_fundamentals
     meta = {u["ticker"]: u for u in universe}
@@ -354,6 +391,8 @@ def run_scan(universe: list[dict], bench: dict[str, pd.DataFrame], *, top_n=30,
         prices = download_prices(list(meta), log=log,
                                  progress=(lambda a, b: progress("가격", a, b)) if progress else None)
     log(f"  유효 가격 데이터: {len(prices)}종목")
+    if store is not None:
+        store.update(prices)
 
     rows = []
     for t, df in prices.items():
@@ -370,6 +409,8 @@ def run_scan(universe: list[dict], bench: dict[str, pd.DataFrame], *, top_n=30,
         sub = [r for r in rows if (r["market"] == "US") == (grp == "US")]
         if sub:
             add_rs_rating(sub)
+            if len(sub) >= 50:
+                RS_REF[grp] = np.sort(np.array([r["rs_raw"] for r in sub], dtype=float))
     log(f"  유동성 필터 통과: {len(rows)}종목")
 
     markets = {mk: market_direction(bench.get(mk)) for mk in ("KOSPI", "KOSDAQ", "US")}
@@ -395,7 +436,7 @@ def run_scan(universe: list[dict], bench: dict[str, pd.DataFrame], *, top_n=30,
 
     # --- 재무 데이터
     need = list(dict.fromkeys([r["ticker"] for r in lead_c + turn_c]))
-    log(f"재무 데이터(EPS·기관) 조회 중... ({len(need)}종목)")
+    log(f"재무·수급 데이터 조회 중... ({len(need)}종목, 국장=네이버 / 미장=Yahoo)")
     fund = fundamentals_fn(need, progress=(lambda a, b: progress("재무", a, b)) if progress else None)
 
     def merge(r):
@@ -414,8 +455,8 @@ def run_scan(universe: list[dict], bench: dict[str, pd.DataFrame], *, top_n=30,
         sc, sig = score_turnaround(r, m_scores.get(r["market"], 0.5))
         turns.append({**r, "score": sc, "signals": sig})
 
-    buypoint.annotate(leaders, prices, markets)
-    buypoint.annotate(turns, prices, markets)
+    buypoint.annotate(leaders, prices, markets, bench)
+    buypoint.annotate(turns, prices, markets, bench)
     ldf = pd.DataFrame(leaders)
     tdf = pd.DataFrame(turns)
     if not ldf.empty:
@@ -424,3 +465,35 @@ def run_scan(universe: list[dict], bench: dict[str, pd.DataFrame], *, top_n=30,
         tdf = tdf.sort_values("score", ascending=False).head(top_n).reset_index(drop=True)
     log("완료")
     return ldf, tdf
+
+
+def evaluate(items: list[dict], bench: dict, *, prices: dict | None = None, with_fund=True,
+             log=print, fundamentals_fn=None):
+    """관심종목처럼 몇 개 종목만 따로 평가 (기술·재무·CAN SLIM 점수·매수 시점).
+    RS 등급은 최근 스캔의 같은 지역 분포 기준."""
+    meta = {u["ticker"]: u for u in items}
+    if prices is None:
+        prices = download_prices(list(meta), log=log)
+    markets = {mk: market_direction(bench.get(mk)) for mk in ("KOSPI", "KOSDAQ", "US")}
+    rows = []
+    for t, u in meta.items():
+        df = prices.get(t)
+        if df is None:
+            rows.append({**u, "bp_status": "데이터 부족", "action": "-", "bp_rank": 9})
+            continue
+        r = {**u, **technicals(df)}
+        r["rs"] = rs_from_ref(r["rs_raw"], "US" if u["market"] == "US" else "KR")
+        rows.append(r)
+    ok = [r for r in rows if "price" in r]
+    if with_fund and ok:
+        fund = (fundamentals_fn or fetch_fundamentals)([r["ticker"] for r in ok])
+        for r in ok:
+            f = fund.get(r["ticker"], {})
+            r.update({k: v for k, v in f.items() if k != "name"})
+            if r["name"] == r["ticker"] and f.get("name"):
+                r["name"] = f["name"]
+    for r in ok:
+        sc, flags = score_leader(r, markets.get(r["market"], {}).get("score", 0.5))
+        r.update(score=sc, **flags)
+    buypoint.annotate(ok, prices, markets, bench)
+    return pd.DataFrame(rows), prices

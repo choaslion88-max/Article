@@ -4,7 +4,7 @@ cd /d %~dp0
 python -m pip install -r requirements.txt pyinstaller
 python -m PyInstaller --noconfirm --onefile --windowed --name CANSLIM_Screener ^
   --collect-all yfinance --collect-all curl_cffi --collect-all FinanceDataReader ^
-  --collect-data certifi app.py
+  --collect-data certifi --hidden-import matplotlib.backends.backend_tkagg app.py
 echo.
 echo 완료: dist\CANSLIM_Screener.exe
 pause

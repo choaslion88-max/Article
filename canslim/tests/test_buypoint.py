@@ -25,7 +25,11 @@ def test_buy_zone():
     r = buypoint.analyze(base_then([102, 102.5]))
     assert r["bp_status"] == "매수 구간", r
     assert abs(r["pivot"] - 100.5) < 0.6 and r["base_weeks"] >= 5
-    assert buypoint.action(r, {"buy_ok": True, "state": "상승 추세"}) == buypoint.BUY_NOW
+    good = {"price": 102, "ma50": 95, "ma200": 80, "rs": 90}
+    weak = {"price": 102, "ma50": 95, "ma200": 80, "rs": 60}
+    up = {"buy_ok": True, "state": "상승 추세"}
+    assert buypoint.action(r, up, good) == buypoint.BUY_NOW
+    assert buypoint.action(r, up, weak).startswith("🟡")
     assert buypoint.action(r, {"buy_ok": False, "state": "하락 추세"}).startswith("⏸")
 
 
@@ -41,7 +45,8 @@ def test_near_pivot_and_no_base():
     base = 100 - 10 * np.sin(np.linspace(0, np.pi, 40))
     base[-3:] = [97, 98, 98.5]
     assert buypoint.analyze(frame(np.concatenate([up, base])))["bp_status"] == "피벗 근접"
-    assert buypoint.analyze(frame(np.linspace(50, 150, 300)))["bp_status"] == "베이스 없음"
+    nb = buypoint.analyze(frame(np.linspace(50, 150, 300)))
+    assert nb["bp_status"] == "베이스 없음" and "pivot" not in nb and "stop" not in nb
 
 
 def test_follow_through():
