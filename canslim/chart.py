@@ -51,14 +51,56 @@ def draw(fig: Figure, df: pd.DataFrame, info: dict, bench: pd.DataFrame | None =
     ax.plot(x, d["ma50"].values, color="#2a9d4b", lw=1.2, label="50일선")
     ax.plot(x, d["ma200"].values, color="#e07b00", lw=1.2, label="200일선")
 
+    def xi(ts):
+        """날짜 → 현재 화면의 x 위치 (화면 밖이면 None)"""
+        if ts is None:
+            return None
+        ts = pd.Timestamp(ts)
+        if ts < d.index[0] or ts > d.index[-1]:
+            return None
+        return int(d.index.get_indexer([ts], method="nearest")[0])
+
+    fmtp = (lambda v: f"{v:,.2f}") if c[-1] < 1000 else (lambda v: f"{v:,.0f}")
     piv = info.get("pivot")
     if piv:
+        # 베이스 구간(회색) · 핸들(노랑)
+        x0, x1 = xi(info.get("base_start")), xi(info.get("base_end"))
+        if x1 is not None:
+            ax.axvspan(x0 if x0 is not None else 0, x1, color="#7f8c8d", alpha=0.08,
+                       label=f"베이스: {info.get('pattern', '')}")
+        hd = info.get("handle")
+        if hd:
+            h0, h1 = xi(hd[0]), xi(hd[1])
+            if h0 is not None and h1 is not None:
+                ax.axvspan(h0, h1, color="#f1c40f", alpha=0.18, label="핸들")
         ax.axhspan(piv, piv * 1.05, color="#2ecc71", alpha=0.15, label="매수 구간(피벗~+5%)")
-        ax.axhline(piv, color="#1e8449", ls="--", lw=1.1, label=f"피벗 {piv:,.2f}")
-        if info.get("stop"):
-            ax.axhline(info["stop"], color="#c0392b", ls="--", lw=1, label=f"손절 {info['stop']:,.2f}")
-        if info.get("target"):
-            ax.axhline(info["target"], color="#8e44ad", ls=":", lw=1, label=f"1차 목표 {info['target']:,.2f}")
+        ax.axhline(piv, color="#1e8449", ls="--", lw=1.1, label=f"피벗 {fmtp(piv)}")
+        # 패턴 근거 지점 표시 (좌측 고점·저점·중간 고점·핸들 고점 등)
+        for ts, price, lab in info.get("base_marks") or []:
+            x_ = xi(ts)
+            if x_ is None:
+                continue
+            is_low = "저점" in lab
+            ax.scatter([x_], [price], s=46, marker="^" if is_low else "v", zorder=6,
+                       color="#2471a3" if is_low else "#c0392b", edgecolor="white", linewidth=0.6)
+            ax.annotate(f"{lab}\n{pd.Timestamp(ts):%y-%m-%d} {fmtp(price)}", (x_, price),
+                        xytext=(0, -26 if is_low else 10), textcoords="offset points", ha="center",
+                        fontsize=7, color="#333",
+                        bbox=dict(boxstyle="round,pad=0.2", fc="white", ec="#bbb", alpha=0.85))
+        xp = xi(info.get("pivot_date"))
+        if xp is not None:
+            ax.scatter([xp], [piv], s=120, marker="*", color="#1e8449", zorder=7, label="피벗 산출 지점")
+        xb = xi(info.get("bo_date"))
+        if xb is not None:
+            ax.axvline(xb, color="#1e8449", lw=0.8, alpha=0.6)
+            ax.annotate("돌파일", (xb, piv), xytext=(4, -14), textcoords="offset points", fontsize=7, color="#1e8449")
+    basis = info.get("entry_basis") or "매수가"
+    if info.get("stop"):
+        ax.axhline(info["stop"], color="#c0392b", ls="--", lw=1, label=f"손절 {fmtp(info['stop'])} ({basis} -7%)")
+    if info.get("target"):
+        ax.axhline(info["target"], color="#8e44ad", ls=":", lw=1, label=f"1차 목표 {fmtp(info['target'])} (+20%)")
+    if info.get("buy_price"):
+        ax.axhline(info["buy_price"], color="#34495e", ls="-.", lw=1, label=f"내 매수가 {fmtp(info['buy_price'])}")
 
     # 백테스트 매매 표시
     for key, mk, col in (("entry_date", "^", "#1e8449"), ("exit_date", "v", "#c0392b")):
@@ -67,7 +109,9 @@ def draw(fig: Figure, df: pd.DataFrame, info: dict, bench: pd.DataFrame | None =
             i = d.index.get_loc(dt_)
             ax.scatter([i], [l[i] * 0.985 if mk == "^" else h[i] * 1.015], marker=mk, s=90, color=col, zorder=5)
 
-    ax.legend(loc="upper left", fontsize=8, ncol=3, framealpha=0.85)
+    y0, y1 = ax.get_ylim()
+    ax.set_ylim(y0 - (y1 - y0) * 0.09, y1 + (y1 - y0) * 0.06)   # 저점·고점 라벨이 잘리지 않게 여백
+    ax.legend(loc="upper left", fontsize=7.5, ncol=3, framealpha=0.85)
     ax.grid(alpha=0.25)
     ax.set_title(info.get("title", ""), fontsize=11, loc="left")
     ax.tick_params(labelbottom=False)
@@ -75,6 +119,9 @@ def draw(fig: Figure, df: pd.DataFrame, info: dict, bench: pd.DataFrame | None =
     # 거래량
     axv.bar(x, d["Volume"].values, color=np.where(up, UP, DOWN), alpha=0.6, width=0.7)
     axv.plot(x, d["v50"].values, color="#555", lw=1, label="50일 평균")
+    vmax = np.nanmax(d["v50"].values) if d["v50"].notna().any() else None
+    if vmax:
+        axv.set_ylim(0, min(np.nanmax(d["Volume"].values), vmax * 4) * 1.05)   # 이례적 거래량 하루에 눌리지 않게
     axv.legend(loc="upper left", fontsize=7)
     axv.grid(alpha=0.25)
     axv.tick_params(labelbottom=False)
@@ -97,7 +144,10 @@ def draw(fig: Figure, df: pd.DataFrame, info: dict, bench: pd.DataFrame | None =
     step = max(1, len(d) // 8)
     axr.set_xticks(x[::step])
     axr.set_xticklabels([t.strftime("%y-%m-%d") for t in d.index[::step]], fontsize=8)
-    fig.subplots_adjust(left=0.07, right=0.98, top=0.95, bottom=0.07)
+    note = info.get("pivot_note")
+    if note:
+        fig.text(0.07, 0.012, "피벗 근거 — " + note, fontsize=8.5, color="#1e5631")
+    fig.subplots_adjust(left=0.07, right=0.98, top=0.95, bottom=0.085 if note else 0.07)
 
 
 def open_window(master, df: pd.DataFrame, info: dict, bench: pd.DataFrame | None = None, days: int = 250):
@@ -110,7 +160,7 @@ def open_window(master, df: pd.DataFrame, info: dict, bench: pd.DataFrame | None
     bar.pack(fill="x")
     for label, n in (("3개월", 63), ("6개월", 126), ("1년", 250), ("2년", 500)):
         tk.Button(bar, text=label, command=lambda n=n: (draw(fig, df, info, bench, n), canvas.draw())).pack(side="left")
-    tk.Label(bar, text="   초록 띠 = 매수 구간(피벗~+5%) · 빨간 점선 = 손절 · 보라 점선 = 1차 목표 · RS선 파란 점 = 신고가").pack(side="left")
+    tk.Label(bar, text="   회색 = 베이스 구간 · 노랑 = 핸들 · ★ = 피벗 산출 지점 · 초록 띠 = 매수 구간(피벗~+5%) · 빨간 점선 = 손절 · RS선 파란 점 = 52주 신고가").pack(side="left")
     draw(fig, df, info, bench, days)
     canvas.get_tk_widget().pack(fill="both", expand=True)
     NavigationToolbar2Tk(canvas, win).update()

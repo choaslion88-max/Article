@@ -27,35 +27,38 @@ WATCH_STATUSES = ("피벗 근접", "돌파(거래량 부족)", "매수 구간")
 
 BUY_COLS = [
     ("rank", "순위", 45), ("market", "시장", 65), ("code", "코드", 80), ("name", "종목명", 150),
-    ("action", "판단", 200), ("bp_status", "상태", 110), ("price", "현재가", 90),
-    ("pivot", "매수기준가(피벗)", 115), ("buy_hi", "매수 상한(+5%)", 110), ("ext", "피벗 대비", 75),
-    ("bo_vol", "돌파 거래량", 90), ("rs", "RS", 45), ("rs_line", "RS선", 60),
-    ("stop", "손절가(-7%)", 95), ("target", "1차 목표(+20%)", 105),
-    ("base_weeks", "베이스(주)", 75), ("base_depth", "베이스 깊이", 80), ("score", "점수", 55),
-    ("source", "출처", 110),
+    ("action", "판단", 200), ("bp_status", "상태", 110), ("m_state", "시장(M)", 140), ("price", "현재가", 90),
+    ("pattern", "패턴", 110), ("pivot", "피벗(매수 기준가)", 115), ("buy_hi", "매수 상한(+5%)", 110),
+    ("ext", "피벗 대비", 75), ("bo_vol", "돌파일 거래량(기준 1.4배↑)", 170),
+    ("today_vol_ratio", "오늘 거래량(50일 평균 대비)", 175), ("need_vol", "돌파 필요 거래량", 120),
+    ("entry_basis", "손절·목표 기준가", 140), ("stop", "손절가(-7%)", 95), ("target", "1차 목표(+20%)", 105),
+    ("rs", "RS", 45), ("rs_line", "RS선(52주 신고가?)", 135), ("cs_score", "CAN SLIM 점수", 95),
+    ("score_detail", "점수 내역", 210), ("pivot_note", "피벗 근거", 600), ("source", "출처", 110),
 ]
 WATCH_COLS = [
-    ("market", "시장", 65), ("code", "코드", 80), ("name", "종목명", 150), ("action", "판단", 200),
-    ("bp_status", "상태", 110), ("price", "현재가", 90), ("pivot", "매수기준가(피벗)", 115),
-    ("ext", "피벗 대비", 75), ("bo_vol", "돌파 거래량", 90), ("rs", "RS", 45), ("rs_line", "RS선", 60),
-    ("stop", "손절가(-7%)", 95), ("target", "1차 목표(+20%)", 105), ("score", "점수", 55),
-    ("C", "C", 30), ("A", "A", 30), ("N", "N", 30), ("L", "L", 30), ("M", "M", 30),
-    ("q_growth", "분기EPS%", 80), ("a_growth", "연EPS%", 70),
+    ("market", "시장", 65), ("code", "코드", 80), ("name", "종목명", 150),
+    ("buy_price", "내 매수가", 90), ("pnl", "수익률", 70), ("sell_signal", "보유 신호", 190),
+    ("action", "매수 판단", 200), ("bp_status", "상태", 110), ("m_state", "시장(M)", 140),
+    ("price", "현재가", 90), ("pattern", "패턴", 110), ("pivot", "피벗(매수 기준가)", 115), ("ext", "피벗 대비", 75),
+    ("bo_vol", "돌파일 거래량(기준 1.4배↑)", 170), ("today_vol_ratio", "오늘 거래량(50일 평균 대비)", 175),
+    ("entry_basis", "손절·목표 기준가", 140), ("stop", "손절가(-7%)", 95), ("target", "1차 목표(+20%)", 105),
+    ("rs", "RS", 45), ("rs_line", "RS선(52주 신고가?)", 135), ("cs_score", "CAN SLIM 점수", 95),
+    ("score_detail", "점수 내역", 210), ("pivot_note", "피벗 근거", 600),
 ]
 LEADER_COLS = [
     ("rank", "순위", 45), ("market", "시장", 65), ("code", "코드", 80), ("name", "종목명", 170),
-    ("price", "현재가", 90), ("score", "점수", 55),
+    ("price", "현재가", 90), ("score", "CAN SLIM 점수", 95), ("score_detail", "점수 내역", 210),
     ("C", "C", 30), ("A", "A", 30), ("N", "N", 30), ("S", "S", 30), ("L", "L", 30),
     ("I", "I", 30), ("M", "M", 30),
     ("q_growth", "분기EPS%", 80), ("a_growth", "연EPS%", 70), ("eps_est_growth", "EPS전망%", 75),
-    ("rev_growth", "매출%", 65), ("rs", "RS", 45), ("rs_line", "RS선", 60),
+    ("rev_growth", "매출%", 65), ("rs", "RS", 45), ("rs_line", "RS선(52주 신고가?)", 135),
     ("from_high", "고점대비", 75), ("ud_ratio", "업/다운볼륨", 85),
     ("inst", "기관·외인%", 75), ("flow_days", "외인·기관 순매수일", 120), ("sector", "업종", 120),
     ("action", "매수 판단", 200),
 ]
 TURN_COLS = [
     ("rank", "순위", 45), ("market", "시장", 65), ("code", "코드", 80), ("name", "종목명", 170),
-    ("price", "현재가", 90), ("score", "점수", 55),
+    ("price", "현재가", 90), ("score", "전환 점수", 70), ("cs_score", "CAN SLIM 점수", 95),
     ("rs", "RS", 45), ("rs_chg", "RS변화", 60), ("q_growth", "분기EPS%", 80),
     ("from_high", "고점대비", 75), ("from_low", "저점대비", 75), ("vol_surge", "거래량배수", 80),
     ("action", "매수 판단", 200), ("signals", "발생 신호", 420),
@@ -73,7 +76,38 @@ BT_TRADE_COLS = [
 ]
 
 PCT0 = {"q_growth", "a_growth", "rev_growth", "eps_est_growth", "from_high", "from_low", "ext", "base_depth"}
-PRICE = {"price", "pivot", "buy_hi", "stop", "target", "entry", "exit"}
+PRICE = {"price", "pivot", "buy_hi", "stop", "target", "entry", "exit", "buy_price"}
+
+
+def fmt_shares(v, market):
+    if _isnan(v):
+        return "-"
+    if market == "US":
+        return f"{v / 1e6:,.2f}M주" if v >= 1e6 else f"{v / 1e3:,.0f}K주"
+    return f"{v / 1e4:,.1f}만주" if v >= 1e4 else f"{v:,.0f}주"
+
+
+def cell(key, row):
+    """행 정보를 함께 써야 하는 칸 (거래량 기준 ✔/✘, (예상) 표시 등)."""
+    mk = row.get("market", "")
+    v = row.get(key)
+    if key == "bo_vol":
+        if _isnan(v):
+            return "-"
+        ok = v >= buypoint.BO_VOL
+        est = "(예상)" if row.get("vol_est") and row.get("bo_days") == 0 else ""
+        return f"{v:.2f}배{est} {'✔' if ok else '✘'}"
+    if key == "today_vol_ratio":
+        if _isnan(v):
+            return "-"
+        return f"{v:.2f}배" + (" (장중 예상)" if row.get("vol_est") else "")
+    if key == "need_vol":
+        if row.get("bp_status") not in ("피벗 근접", "베이스 형성 중", "피벗 위(돌파 미확인)", "돌파(거래량 부족)"):
+            return "-"
+        return "≥ " + fmt_shares(v, mk)
+    if key == "pnl":
+        return "-" if _isnan(v) else f"{v * 100:+.1f}%"
+    return fmt(key, v, mk)
 
 
 def _isnan(v):
@@ -176,6 +210,7 @@ class App(tk.Tk):
         self.btn.pack(side="left", padx=12)
         ttk.Button(top, text="CSV 저장", command=self.save_csv).pack(side="left")
         ttk.Button(top, text="도움말", command=self.help).pack(side="left", padx=6)
+        ttk.Button(top, text="📋 시장 판정 근거", command=self.show_market).pack(side="left")
 
         row2 = ttk.Frame(self, padding=(8, 2))
         row2.pack(fill="x")
@@ -211,6 +246,11 @@ class App(tk.Tk):
         self.tree_watch = self._make_tree(self.nb, WATCH_COLS)
         self.tree_lead = self._make_tree(self.nb, LEADER_COLS)
         self.tree_turn = self._make_tree(self.nb, TURN_COLS)
+        ttk.Label(self.tree_buy.master, text=buypoint.RANK_TEXT, foreground="#555",
+                  padding=(4, 2)).grid(row=2, column=0, columnspan=2, sticky="w")
+        ttk.Label(self.tree_watch.master, foreground="#555", padding=(4, 2), text=(
+            "오른쪽 클릭 → '💰 내 매수가 입력'으로 보유 등록하면 손절가(내 매수가 -7%)·목표가(+20%)를 계산하고, "
+            "실시간 감시 중 손절선 이탈·+20% 도달·50일선 대량 이탈 시 알려줍니다.")).grid(row=2, column=0, columnspan=2, sticky="w")
         self.nb.add(self.tree_buy.master, text="  🎯 매수 시점  ")
         self.nb.add(self.tree_watch.master, text="  ⭐ 관심종목  ")
         self.nb.add(self.tree_lead.master, text="  🔥 주도주 (CAN SLIM)  ")
@@ -230,6 +270,9 @@ class App(tk.Tk):
         self.menu.add_separator()
         self.menu.add_command(label="⭐ 관심종목 추가", command=lambda: self._watch_from_tree(self._menu_tree, True))
         self.menu.add_command(label="🗑 관심종목에서 삭제", command=lambda: self._watch_from_tree(self._menu_tree, False))
+        self.menu.add_separator()
+        self.menu.add_command(label="💰 내 매수가 입력 (보유 등록)", command=lambda: self._set_buy_price(self._menu_tree))
+        self.menu.add_command(label="↩ 보유 해제 (매수가 삭제)", command=lambda: self._set_buy_price(self._menu_tree, clear=True))
         self._menu_tree = None
 
     def _build_bt_tab(self):
@@ -259,7 +302,7 @@ class App(tk.Tk):
                             **({"height": height} if height else {}))
         for key, title, w in cols:
             tree.heading(key, text=title, command=lambda k=key, t=tree: self._sort(t, k, False))
-            anchor = "w" if key in ("name", "signals", "조건", "action") else "center"
+            anchor = "w" if key in ("name", "signals", "조건", "action", "pivot_note", "sell_signal") else "center"
             tree.column(key, width=w, minwidth=40, anchor=anchor, stretch=False)
         ys = ttk.Scrollbar(frame, orient="vertical", command=tree.yview)
         xs = ttk.Scrollbar(frame, orient="horizontal", command=tree.xview)
@@ -274,6 +317,8 @@ class App(tk.Tk):
         tree.tag_configure("buy", background="#c8f7c5", font=(FONT[0], 10, "bold"))
         tree.tag_configure("weak", background="#eef7d9")
         tree.tag_configure("watch", background="#fff6bf")
+        tree.tag_configure("sell", background="#f9d0cc", font=(FONT[0], 10, "bold"))
+        tree.tag_configure("take", background="#e8daef", font=(FONT[0], 10, "bold"))
         tree.tag_configure("win", foreground="#c0392b")
         tree.tag_configure("loss", foreground="#2471a3")
         tree.bind("<Double-1>", lambda e, t=tree: self._chart(t))
@@ -301,7 +346,7 @@ class App(tk.Tk):
         for i, (key, title, w) in enumerate(tree.cols):
             texts = [title] + [str(r[i]) for r in rows if i < len(r)]
             need = max(f.measure(t) for t in texts) + 24
-            tree.column(key, width=max(w, min(need, 600)))
+            tree.column(key, width=max(w, min(need, 900)))
 
     # ================================================================== 표 채우기
     def _fill(self, tree, df, rank=True):
@@ -316,14 +361,11 @@ class App(tk.Tk):
             df["rank"] = df.groupby(df["market"] == "US").cumcount() + 1
         for _, r in df.iterrows():
             row = r.to_dict()
-            vals = []
-            for k, _, _ in tree.cols:
-                s = fmt(k, row.get(k), row.get("market", ""))
-                if k == "bo_vol" and row.get("vol_est") and row.get("bo_days") == 0 and s != "-":
-                    s += "(예상)"
-                vals.append(s)
+            vals = [cell(k, row) for k, _, _ in tree.cols]
             act = str(row.get("action") or "")
-            tag = ("buy" if act == buypoint.BUY_NOW else "weak" if act.startswith("🟡")
+            sell = str(row.get("sell_signal") or "")
+            tag = ("sell" if sell.startswith(("🔴", "⚠")) else "take" if sell.startswith("💰")
+                   else "buy" if act == buypoint.BUY_NOW else "weak" if act.startswith("🟡")
                    else "watch" if act.startswith("👀") else ("us" if row.get("market") == "US" else "kr"))
             iid = str(row.get("ticker"))
             if tree.exists(iid):
@@ -394,8 +436,10 @@ class App(tk.Tk):
             info.update(entry_date=row["date"], exit_date=row["exit_date"],
                         title=info["title"] + f" — 백테스트 {fmt('ret', row['ret'])} ({row['reason']})")
         else:
-            info.update({k: row.get(k) for k in ("pivot", "stop", "target")})
-            info["title"] += f" — {row.get('bp_status', '')}  {row.get('action', '')}"
+            info.update({k: row.get(k) for k in (
+                "pivot", "stop", "target", "pattern", "pivot_note", "pivot_date", "base_start", "base_end",
+                "base_marks", "handle", "bo_date", "entry_basis", "buy_price")})
+            info["title"] += f" — {row.get('pattern') or ''} · {row.get('bp_status', '')}  {row.get('action', '')}"
         if df is not None:
             self._open_chart(df, info, (bsrc or {}).get(mk), days=500 if is_trade else 250)
             return
@@ -581,13 +625,21 @@ class App(tk.Tk):
             msg += "\n\n'⏱ 실시간 감시'를 켜두면 돌파 시 알려드립니다."
         messagebox.showinfo("매수 시점 결과", msg)
 
-    def _notify(self, rows, why):
-        lines = [f"• [{r['market']}] {r['name']} ({r['code']})  현재가 {fmt('price', r['price'], r['market'])}"
-                 f"  피벗 {fmt('pivot', r.get('pivot'), r['market'])}"
-                 f"  → 손절 {fmt('stop', r.get('stop'), r['market'])} / 목표 {fmt('target', r.get('target'), r['market'])}"
-                 for r in rows]
+    def _notify(self, rows, why, sell=False):
+        if sell:
+            head, color = "🔔 보유 종목 매도 신호", "#c0392b"
+            lines = [f"• [{r['market']}] {r['name']} ({r['code']})  {r.get('sell_signal')}  현재가 "
+                     f"{fmt('price', r['price'], r['market'])} / 내 매수가 {fmt('price', r.get('buy_price'), r['market'])}"
+                     f" ({cell('pnl', r)})  손절가 {fmt('stop', r.get('stop'), r['market'])}" for r in rows]
+        else:
+            head, color = "🟢 지금 매수!", "#1e8449"
+            lines = [f"• [{r['market']}] {r['name']} ({r['code']})  {r.get('pattern') or ''}  현재가 "
+                     f"{fmt('price', r['price'], r['market'])}  피벗 {fmt('pivot', r.get('pivot'), r['market'])}"
+                     f"  돌파 거래량 {cell('bo_vol', r)}"
+                     f"  → 손절 {fmt('stop', r.get('stop'), r['market'])}(현재가 -7%) / 목표 {fmt('target', r.get('target'), r['market'])}"
+                     for r in rows]
         for ln in lines:
-            self.log(f"🟢 지금 매수! ({why}) {ln[2:]}")
+            self.log(f"{head} ({why}) {ln[2:]}")
         try:
             if IS_WIN:
                 import winsound
@@ -597,9 +649,9 @@ class App(tk.Tk):
         except Exception:  # noqa: BLE001
             pass
         win = tk.Toplevel(self)
-        win.title("🟢 지금 매수!")
+        win.title(head)
         win.attributes("-topmost", True)
-        tk.Label(win, text="🟢 지금 매수!", font=(FONT[0], 20, "bold"), fg="#1e8449").pack(padx=20, pady=(16, 4))
+        tk.Label(win, text=head, font=(FONT[0], 20, "bold"), fg=color).pack(padx=20, pady=(16, 4))
         tk.Label(win, text=f"({why} · {dt.datetime.now():%H:%M})", fg="#666").pack()
         tk.Label(win, text="\n".join(lines), justify="left", font=(FONT[0], 11)).pack(padx=20, pady=10)
         tk.Label(win, text="※ 매수 후 손절가를 이탈하면 반드시 손절하세요. 투자 판단은 본인 책임입니다.",
@@ -636,7 +688,10 @@ class App(tk.Tk):
             for r in bdf[bdf["bp_status"].isin(WATCH_STATUSES)].to_dict("records"):
                 items[r["ticker"]] = r
         for u in self.cfg["watchlist"]:
-            items.setdefault(u["ticker"], dict(u))
+            if u["ticker"] in items:
+                items[u["ticker"]]["buy_price"] = u.get("buy_price")   # 보유 종목이면 매수가 유지
+            else:
+                items[u["ticker"]] = dict(u)
         return [r for r in items.values() if session.region_of(r["market"]) in open_regions], open_regions
 
     def _monitor_tick(self):
@@ -679,8 +734,12 @@ class App(tk.Tk):
                 b = bench.get(r["market"])
                 bp = buypoint.analyze(df, session.region_of(r["market"]), b["Close"] if b is not None else None)
                 row.update(bp)
-                row["action"] = buypoint.action(bp, markets.get(r["market"]), row)
-                row["bp_rank"] = buypoint.PRIORITY.get(bp.get("bp_status"), 9)
+                m = markets.get(r["market"]) or {}
+                row["m_state"] = m.get("state", "-")
+                row["action"] = buypoint.action(bp, m, row)
+                row["bp_rank"] = buypoint.rank_of(row["action"], bp.get("bp_status"))
+                if row.get("buy_price"):
+                    row.update(buypoint.position(row, row["buy_price"]))
                 upd[r["ticker"]] = row
             self.bench = bench
             self.q.put(("monitor", (upd, self._market_text(bench))))
@@ -692,7 +751,7 @@ class App(tk.Tk):
         self.busy = False
         if mtext:
             self.mkt.configure(text=mtext)
-        newly = []
+        newly, sells = [], []
         for key, tree in (("buy", self.tree_buy), ("watch", self.tree_watch)):
             df = self.results[key]
             if df.empty:
@@ -704,12 +763,15 @@ class App(tk.Tk):
                     continue
                 if u.get("action") == buypoint.BUY_NOW and r.get("action") != buypoint.BUY_NOW:
                     newly.append(u)
-                keep = {k: v for k, v in r.items() if k not in u or k in ("source", "score", "name")}
+                sig = str(u.get("sell_signal") or "")
+                if key == "watch" and sig[:1] in ("🔴", "💰", "⚠") and sig != str(r.get("sell_signal") or ""):
+                    sells.append(u)
+                keep = {k: v for k, v in r.items() if k not in u or k in ("source", "score", "cs_score", "name")}
                 rows[i] = {**u, **keep}
             new = pd.DataFrame(rows)
             if key == "buy":
                 new["_us"] = new["market"] == "US"
-                new = new.sort_values(["_us", "bp_rank", "score"], ascending=[True, True, False]).drop(columns="_us")
+                new = new.sort_values(["_us", "bp_rank", "cs_score"], ascending=[True, True, False]).drop(columns="_us")
             self.results[key] = new.reset_index(drop=True)
             self._fill(tree, self.results[key], rank=(key == "buy"))
         seen, uniq = set(), []
@@ -720,6 +782,8 @@ class App(tk.Tk):
         self.log(f"⏱ 감시 확인 완료 — {len(upd)}종목 갱신" + (f", 🟢 신규 매수 신호 {len(uniq)}건" if uniq else ""))
         if uniq:
             self._notify(uniq, "실시간 감시")
+        if sells:
+            self._notify(sells, "보유 종목", sell=True)
         self._schedule_monitor()
 
     # ================================================================== 관심종목
@@ -737,7 +801,7 @@ class App(tk.Tk):
         if any(u["ticker"] == item["ticker"] for u in self.cfg["watchlist"]):
             self.log(f"이미 관심종목: {item['name']}")
             return
-        keep = {k: item[k] for k in ("ticker", "code", "name", "market")}
+        keep = {k: item[k] for k in ("ticker", "code", "name", "market") if k in item}
         self.cfg["watchlist"].append(keep)
         settings.save(self._collect_cfg())
         self.log(f"⭐ 관심종목 추가: {keep['name']} ({keep['code']})")
@@ -805,6 +869,68 @@ class App(tk.Tk):
                 self.q.put(("log", f"관심종목 추가 오류: {e}"))
         threading.Thread(target=work, daemon=True).start()
 
+    # ================================================================== 시장 판정 근거
+    def show_market(self):
+        if not self.bench:
+            messagebox.showinfo("알림", "먼저 스캔을 실행하세요.")
+            return
+        parts = [screener.market_detail(screener.market_direction(self.bench.get(k)), lab)
+                 for k, lab in (("KOSPI", "코스피"), ("KOSDAQ", "코스닥"), ("US", "S&P500 (미장 종목 판정 기준)"),
+                                ("NASDAQ", "나스닥 (참고)"))]
+        rule = ("\n\n[판정 규칙]\n"
+                " 🟢 상승 추세: 지수 > 50일선 > 200일선, 50일선 상승 중, 최근 25일 분배일 5일 이하\n"
+                " 🟢 상승 전환 확인: 고점 대비 7%↑ 하락 후 반등 시도 4일째 이후 지수 +1.25%↑ & 거래량 전날보다 증가(팔로스루 데이)\n"
+                " 🟡 조정·혼조: 200일선 위 / 🟡 반등 시도 n일째: 바닥 이후 첫 상승일부터 셈 / 🔴 하락 추세: 그 외\n"
+                " 분배일 = 지수가 0.2% 넘게 하락하면서 거래량이 전날보다 늘어난 날 (기관 매도 흔적)\n"
+                " 국장 종목은 소속 지수(코스피/코스닥), 미장 종목은 S&P500 기준으로 판정합니다.")
+        win = tk.Toplevel(self)
+        win.title("시장 방향(M) 판정 근거")
+        txt = tk.Text(win, width=118, height=30, wrap="word")
+        txt.insert("1.0", "\n\n".join(parts) + rule)
+        txt.configure(state="disabled")
+        txt.pack(fill="both", expand=True, padx=8, pady=8)
+
+    # ================================================================== 보유 종목(내 매수가)
+    def _set_buy_price(self, tree, clear=False):
+        from tkinter import simpledialog
+        row = self._selected(tree)
+        if not row:
+            return
+        t = row["ticker"]
+        item = next((u for u in self.cfg["watchlist"] if u["ticker"] == t), None)
+        if clear:
+            if item:
+                item.pop("buy_price", None)
+        else:
+            price = simpledialog.askfloat("내 매수가 입력", f"{row.get('name')} ({row.get('code')})\n실제 매수한 가격:",
+                                          parent=self, minvalue=0.0001,
+                                          initialvalue=round(float(row.get("price") or 0), 2) or None)
+            if not price:
+                return
+            if item is None:
+                code = row.get("code") or t.split(".")[0]
+                item = {"ticker": t, "code": code, "name": row.get("name", code), "market": row["market"]}
+                self.cfg["watchlist"].append(item)
+            item["buy_price"] = price
+        settings.save(self._collect_cfg())
+        # 관심종목 표 즉시 갱신
+        df = self.results["watch"]
+        rows = df.to_dict("records") if not df.empty else []
+        known = {r["ticker"]: r for r in rows}
+        base = known.get(t) or {**row}
+        base = {k: v for k, v in base.items() if k not in ("buy_price", "pnl", "sell_signal")}
+        if not clear:
+            base.update(buypoint.position(base, item["buy_price"]))
+        elif base.get("entry_basis") == "내 매수가":
+            for k in ("stop", "target", "entry_ref", "entry_basis"):
+                base.pop(k, None)
+        known[t] = base
+        order = [u["ticker"] for u in self.cfg["watchlist"]]
+        self.results["watch"] = pd.DataFrame([known.get(x, u) for x, u in zip(order, self.cfg["watchlist"])])
+        self._fill(self.tree_watch, self.results["watch"], rank=False)
+        self.nb.select(1)
+        self.log(f"💰 {row.get('name')} 매수가 {'삭제' if clear else fmt('price', item['buy_price'], row['market']) + ' 등록 → 손절가 ' + fmt('price', item['buy_price'] * (1 - buypoint.STOP), row['market'])}")
+
     # ================================================================== 백테스트
     def start_bt(self):
         o = self._opts()
@@ -862,7 +988,7 @@ class App(tk.Tk):
     def help(self):
         win = tk.Toplevel(self)
         win.title("도움말 — CAN SLIM 기준")
-        txt = tk.Text(win, width=92, height=40, wrap="word")
+        txt = tk.Text(win, width=110, height=46, wrap="word")
         txt.insert("1.0", HELP)
         txt.configure(state="disabled")
         txt.pack(fill="both", expand=True, padx=8, pady=8)
@@ -870,45 +996,49 @@ class App(tk.Tk):
 
 HELP = """[🎯 매수 시점 탭]
  🟢 지금 매수! = 아래 조건을 모두 충족
-   ① 5주 이상 바닥을 다진 베이스의 고점(피벗)을 최근 10일 안에 종가로 돌파
+   ① 베이스(바닥 다지기, 5주↑)의 피벗을 최근 10일 안에 종가로 처음 돌파
    ② 현재가가 피벗 ~ +5% 이내 (그 이상은 '추격 금지')
-   ③ 돌파일 거래량이 50일 평균의 1.4배 이상 (장중엔 시간 경과로 하루 거래량을 추정, '(예상)' 표시)
-   ④ 시장(M)이 '상승 추세' 또는 '상승 전환 확인(팔로스루)'
+   ③ 돌파일 거래량 ≥ 50일 평균 거래량 × 1.4 ('돌파일 거래량' 칸에 배수와 ✔/✘ 표시)
+      장중엔 경과 시간으로 하루 전체 거래량을 추정해 '(예상)'으로 표시
+      아직 돌파 전이면 '돌파 필요 거래량' 칸에 필요한 주식 수를 표시
+   ④ 시장(M)이 '상승 추세' 또는 '상승 전환 확인(팔로스루)'  → [📋 시장 판정 근거] 버튼에서 항목별 확인
    ⑤ 주가 > 50일선 > 200일선, RS 80 이상
- 🟡 약한 신호 = ①~④는 충족했지만 ⑤ 미달. 5년 백테스트에서 지수 대비 초과수익이 거의 없었음
- 👀 피벗 근접 = 피벗 아래 5% 이내. 거래량 실린 돌파가 나오면 매수
- 손절가 = 피벗 -7%, 1차 목표 = 피벗 +20%
- RS선: 종목÷지수 비율의 52주 신고가. '선행★' = 주가보다 RS선이 먼저 신고가 (강한 종목 신호)
+ 🟡 약한 신호 = ①~④는 충족했지만 ⑤ 미달 (5년 백테스트에서 지수 대비 초과수익 없음)
 
-[⏱ 실시간 감시]
- 체크하면 장중(국장 09:00~15:30, 미장 09:30~16:00 현지시각)에 설정한 간격마다
- '피벗 근접·돌파(거래량 부족)·매수 구간' 종목과 관심종목을 다시 확인하고,
- 새로 '🟢 지금 매수!'가 되면 소리와 함께 창을 띄웁니다. 프로그램을 켜두어야 동작합니다.
+[피벗(매수 기준가)은 차트 패턴에서 산출] — '패턴'·'피벗 근거' 칸, 차트의 ★ 표시
+ 컵앤핸들   : 컵(깊이 12%↑, 6주↑) 오른쪽이 좌측 고점 85%↑ 회복 후 1~5주·깊이 2~12% 손잡이 → 피벗 = 손잡이 고점
+ 이중 바닥  : 4% 이내로 비슷한 두 저점(2주↑ 간격) 사이에 7%↑ 반등한 중간 고점 → 피벗 = 중간 고점
+ 평평한 베이스: 5주↑, 깊이 15% 이하 → 피벗 = 베이스 최고가
+ 컵(손잡이 없음): 7주↑, 깊이 12%↑, 오른쪽이 좌측 고점 85%↑ 회복 → 피벗 = 좌측 고점
+ 베이스(패턴 불명확): 위에 해당 없음 → 피벗 = 구간 최고가 (신뢰도 낮음)
+ · 고점 이후 10%↑ 조정 → 고점 95%까지 회복했다면 그 지점부터 새 베이스로 봄(최근 구조 우선)
+ · 이미 돌파가 끝난 이중 바닥은 무시
 
-[⭐ 관심종목]
- 코드(005930) 또는 티커(AAPL)를 입력하거나 표에서 오른쪽 클릭 → '관심종목 추가'.
- 관심종목은 저장되어 다음 실행 때도 유지되고, 스캔·감시 때 항상 함께 평가됩니다.
+[손절·목표 = 실제 매수가 기준]  '손절·목표 기준가' 칸에 기준 표시
+ 지금 매수 가능(매수 구간) → 현재가 기준 -7% / +20%
+ 돌파 전(피벗 근접·베이스 형성 중) → 피벗(돌파 시 매수할 가격) 기준
+ 보유 종목 → 오른쪽 클릭 '💰 내 매수가 입력' → 내 매수가 기준. 실시간 감시 중
+   🔴 손절가 이탈 / 💰 +20% 도달 / ⚠ 50일선 대량 이탈 시 알림
 
-[📊 백테스트(검증)]
- 과거 5년 동안 매수 신호가 떴던 날 종가에 샀다면 어땠는지 계산합니다.
- 손절 -7% / 익절 +20% / 최대 60거래일. 조건별 승률·평균 수익·같은 기간 지수 대비 초과수익.
- 주의: 현재 상장 종목만 대상(생존 편향), 과거 실적(C·A) 미반영, 수수료·세금 제외 → 실제보다 좋게 나올 수 있음.
+[RS] RS 등급 = 같은 시장 종목 중 최근 12개월(최근 3개월 2배 가중) 수익률 백분위(1~99)
+ RS선 = 종목÷지수. ✔ 52주 신고가 / ★ 선행 신고가(주가보다 먼저) / ✘ 고점 대비 % · 추세(50일 평균 위·상승=상승)
 
-[시장 방향(M)]
- 🟢 상승 추세: 지수 > 50일선 > 200일선, 분배일 5일 이하
- 🟢 상승 전환 확인(팔로스루): 반등 4일째 이후 +1.25%↑ & 거래량 증가
- 🟡 반등 시도 n일째 / 조정·혼조(200일선 위)   🔴 하락 추세
+[순위·점수]
+ 매수 시점 탭: ① 판단 단계(🟢 → 🟡 → 시장 대기 → 피벗 근접 → …) ② 같은 단계 안에서 CAN SLIM 점수 순
+ 점수 내역 예) C20 A8 N15 S6 L25 I5 M10 = 89
+   C 분기 EPS 전년비 +25%↑ 20 / +15%↑ 10 · A 연간 EPS(최대 3년 CAGR) +25%↑ 15 / +10%↑ 8
+   N 52주 고점 -5% 이내 15 / -10% 10 / -15% 5 · S 상승일/하락일 거래량 ≥1.2 6, ≥1.0 3, 거래량 급증 +4
+   L RS 90↑ 25 / 80↑ 18 / 70↑ 10 · I 미장 기관 보유 20~90% 5 / 국장 외국인 보유 10%↑ 3 + 외인·기관 순매수 2
+   M 상승 추세 10 / 팔로스루 8 / 조정 5 / 반등 시도 2 / 하락 0
 
-[🔥 주도주 탭] CAN SLIM 점수 (100점)
- C 분기 EPS 전년동기比 +25%↑ (20) · A 연간 EPS 성장(최대 3년 CAGR) +25%↑ (15)
- N 52주 고점 -15% 이내 (15) · S 상승일 거래량 > 하락일 거래량 (10) · L RS 80↑ (25)
- I 미장: 기관 보유 / 국장: 외국인 보유율 + 최근 외국인·기관 순매수 (5) · M 시장 (10)
- 국장 재무·수급은 네이버 증권, 미장은 Yahoo Finance. O=충족 X=미충족 -=데이터 없음
+[⏱ 실시간 감시] 장중(국장 09:00~15:30, 미장 09:30~16:00 현지)에 정한 간격마다 피벗 근접·매수 구간 종목과
+ 관심종목을 다시 확인 → 새 '🟢 지금 매수!'나 보유 종목 매도 신호가 생기면 소리와 함께 알림
 
-[📈 추세 전환 탭] 골든크로스, 200일선 돌파, 50일선 상승전환, 거래량 동반 베이스 돌파,
- RS 급상승, EPS 증가·가속, 외국인·기관 순매수 등 신호 점수
+[📊 백테스트] 과거 신호를 같은 규칙으로 재현(돌파일 종가 매수, -7% 손절/+20% 익절/60일).
+ 조건별·패턴별·연도별 승률과 지수 대비 초과수익. 생존편향·실적 미반영·수수료 제외 → 실제보다 좋게 나올 수 있음
 
-※ 투자 참고용이며 투자 권유가 아닙니다. 데이터 지연·누락이 있을 수 있습니다."""
+※ 이 프로그램은 '매수 추천기'가 아니라 CAN SLIM 규칙에 맞는 '매수 기회 탐지기'입니다.
+  투자 참고용이며 투자 권유가 아닙니다. 데이터 지연·누락이 있을 수 있습니다."""
 
 
 def selftest():

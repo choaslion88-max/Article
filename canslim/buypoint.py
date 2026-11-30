@@ -1,19 +1,25 @@
-"""매수 시점 판단 (오닐식 베이스 → 피벗 돌파).
+"""매수 시점 판단 (오닐식 베이스 패턴 → 피벗 돌파).
 
-1. 베이스(바닥 다지기 구간) 찾기
-   - 최근 최대 39주 안의 최고가(좌측 고점)를 피벗(매수 기준가)으로 잡음
-   - 베이스 기간 5주(25거래일) 이상, 깊이(고점→저점) 50% 이하일 때만 유효
-   - 39주 베이스가 50%보다 깊으면 최근 13주 안의 단기 베이스(깊이 25% 이하)로 재시도
+1. 베이스(바닥 다지기 구간) 찾기 — find_base()
+   좌측 고점 = 최근 최대 39주(단기 13주) 안의 최고가, 그 뒤 최소 5주 이상 횡보/조정, 깊이 50%(단기 25%) 이하
+   패턴을 판별해 오닐의 정의대로 피벗(매수 기준가)을 정한다.
+   - 컵앤핸들   : 컵(깊이 12%↑, 6주↑) 오른쪽이 좌측 고점의 85% 이상 회복 후 1~5주, 깊이 2~12%의
+                  손잡이(핸들)가 컵의 위쪽 절반에 형성 → 피벗 = 핸들 고점
+   - 이중 바닥  : 저점 두 개(차이 4% 이내, 2주 이상 간격) 사이에 7% 이상 반등한 중간 고점 → 피벗 = 중간 고점
+   - 평평한 베이스: 깊이 15% 이하, 5주 이상 → 피벗 = 베이스 최고가
+   - 컵(손잡이 없음): 깊이 12%↑, 7주↑, 오른쪽이 좌측 고점의 85% 이상 회복 → 피벗 = 좌측 고점
+   - 베이스(패턴 불명확): 위에 해당하지 않음 → 피벗 = 구간 최고가 (신뢰도 낮음)
 2. 상태 판정
-   - 매수 구간   : 최근 10일 안에 피벗을 종가로 돌파, 현재가가 피벗~+5% 이내,
-                   돌파일 거래량이 50일 평균의 1.4배 이상
-   - 돌파(거래량 부족): 위와 같지만 거래량 1.4배 미만
+   - 매수 구간   : 최근 10일 안에 피벗을 종가로 처음 돌파, 현재가가 피벗~+5% 이내,
+                   돌파일 거래량 ≥ 50일 평균 × 1.4
+   - 돌파(거래량 부족): 위와 같지만 거래량 기준 미달
    - 추격 금지   : 피벗보다 5% 넘게 오름
    - 돌파 실패   : 돌파 후 피벗 -3% 아래로 다시 내려옴
    - 피벗 근접   : 피벗 아래 5% 이내 → 돌파 시 매수 감시
    - 베이스 형성 중 / 베이스 없음(신고가 진행) / 베이스 너무 깊음
-3. 손절가 = 피벗 -7%, 1차 목표 = 피벗 +20%  (오닐: 7~8% 손절, 20~25% 익절)
-4. 최종 판단 '🟢 지금 매수!' = 매수 구간 + 시장(M) '상승 추세'/'상승 전환 확인(팔로스루)'
+3. 손절·목표는 '실제 매수가' 기준: 지금 매수 가능한 종목은 현재가, 아직 돌파 전이면 피벗(돌파 시 매수),
+   관심종목에 내 매수가를 입력했으면 그 가격.  손절 -7%, 1차 목표 +20% (오닐: 7~8% 손절, 20~25% 익절)
+4. '🟢 지금 매수!' = 매수 구간 + 시장(M) '상승 추세'/'상승 전환 확인(팔로스루)'
    + 주가 > 50일선 > 200일선 + RS 80 이상 (5년 백테스트에서 이 조건일 때 지수 대비 초과수익이 뚜렷)
 """
 from __future__ import annotations
@@ -21,65 +27,198 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-MIN_BASE = 25          # 5주
-BO_VOL = 1.4           # 돌파일 거래량 배수 기준
-MAX_EXT = 0.05         # 피벗 대비 +5% 이내만 매수
+MIN_BASE = 25            # 베이스 최소 5주
+BO_VOL = 1.4             # 돌파일 거래량 ≥ 50일 평균 × 1.4
+MAX_EXT = 0.05           # 피벗 대비 +5% 이내만 매수
 STOP = 0.07
 TARGET = 0.20
 BUY_NOW = "🟢 지금 매수!"
+MIN_RS_BUY = 80
 
-# 상태별 정렬 우선순위
-PRIORITY = {"매수 구간": 0, "피벗 근접": 1, "돌파(거래량 부족)": 2, "베이스 형성 중": 3,
-            "추격 금지": 4, "베이스 없음": 5, "돌파 실패": 6, "베이스 너무 깊음": 7, "데이터 부족": 8}
-
-
-def _base_at(h, l, end, lookback, max_depth):
-    """bar `end` 직전까지(end 미포함)의 베이스. 반환 (pivot, peak_idx, depth) 또는 None."""
-    start = max(0, end - lookback)
-    if end - start < MIN_BASE:
-        return None
-    seg = h[start:end]
-    pk = start + int(np.argmax(seg))
-    pivot = h[pk]
-    if end - pk < MIN_BASE:
-        return None
-    low = l[pk:end].min()
-    depth = 1 - low / pivot
-    if depth > max_depth:
-        return None
-    return pivot, pk, depth
-
+HANDLE_MIN, HANDLE_MAX, HANDLE_MAX_DEPTH = 4, 25, 0.12
+DB_TOL, DB_MIN_GAP, DB_MIN_RISE = 0.04, 10, 0.07
+FLAT_MAX = 0.15
+CUP_MIN_DEPTH = 0.12
 
 TIERS = ((195, 0.50, "장기"), (65, 0.25, "단기"))
 
+# 화면 정렬 순서 (행동 우선)
+ACTION_ORDER = [BUY_NOW, "🟡", "⚠", "⏸"]
+STATUS_ORDER = {"피벗 근접": 4, "돌파(거래량 부족)": 5, "피벗 위(돌파 미확인)": 5, "베이스 형성 중": 6,
+                "추격 금지": 7, "돌파 실패": 8, "베이스 없음": 9, "베이스 너무 깊음": 10, "데이터 부족": 11}
+RANK_TEXT = "정렬 기준: ① 판단(🟢 지금 매수 → 🟡 약한 신호 → ⚠/⏸ 시장 대기 → 👀 피벗 근접 → 돌파·거래량 부족 → 베이스 형성 중 → 추격 금지 → 돌파 실패) ② 같은 단계 안에서는 CAN SLIM 점수 높은 순"
+
+
+# ======================================================================
+# 베이스 패턴 인식
+# ======================================================================
+def _local_lows(l, a, b, w=5):
+    out = []
+    for i in range(a, b):
+        lo, hi = max(a, i - w), min(b, i + w + 1)
+        if l[i] <= l[lo:hi].min():
+            out.append(i)
+    return out
+
+
+def find_base(h, l, end, lookback=195, max_depth=0.50, c=None):
+    """bar `end` 직전까지(end 미포함)의 베이스와 패턴. 없으면 None.
+    반환 dict: pattern, pivot, pivot_idx, peak, low, depth, length, marks[(idx, price, label)], handle(a, b)
+    c(종가)를 주면 '이미 돌파가 끝난 이중 바닥'을 걸러낸다."""
+    start = max(0, end - lookback)
+    if end - start < MIN_BASE:
+        return None
+    pk = start + int(np.argmax(h[start:end]))
+    if end - pk < MIN_BASE:
+        return None
+    # 베이스 재시작: 좌측 고점 이후 10%↑ 조정 → 다시 고점의 95%↑까지 회복(3주↑ 뒤)했다면
+    # 그 회복 고점부터 새 베이스로 본다 (오래된 구조가 아니라 가장 최근 베이스로 피벗을 잡기 위함)
+    restarted = None
+    for _ in range(4):
+        left = h[pk]
+        run_min = np.minimum.accumulate(l[pk:end])
+        j = np.arange(pk, end)
+        ok = ((h[pk:end] >= left * 0.95) & (np.r_[np.inf, run_min[:-1]] <= left * 0.90)
+              & (j >= pk + 15) & (j <= end - MIN_BASE))
+        if not ok.any():
+            break
+        s2 = int(j[ok][0])                       # 조정 후 처음 고점 근처로 회복한 지점
+        pk2 = s2 + int(np.argmax(h[s2:end]))     # 그 이후의 최고가 = 새 베이스의 좌측 고점
+        if end - pk2 < MIN_BASE or pk2 == pk:
+            break
+        restarted = restarted if restarted is not None else pk
+        pk = pk2
+    lo = pk + int(np.argmin(l[pk:end]))
+    left, base_low = h[pk], l[lo]
+    depth = 1 - base_low / left
+    if depth > max_depth:
+        return None
+    length = end - pk
+    mid = (left + base_low) / 2
+    b = {"peak": pk, "low": lo, "depth": depth, "length": length, "left_high": left, "base_low": base_low,
+         "marks": [(pk, left, "좌측 고점"), (lo, base_low, "저점")], "handle": None, "restarted_from": restarted}
+
+    # 1) 컵앤핸들: 오른쪽 고점(R) 이후 1~5주짜리 얕은 조정
+    if depth >= CUP_MIN_DEPTH and lo < end - 1:
+        R = lo + 1 + int(np.argmax(h[lo + 1:end]))
+        hlen = end - 1 - R
+        if R - pk >= 30 and h[R] >= left * 0.85 and h[R] > mid and HANDLE_MIN <= hlen <= HANDLE_MAX:
+            hl = R + 1 + int(np.argmin(l[R + 1:end]))
+            hd = 1 - l[hl] / h[R]
+            if 0.02 <= hd <= HANDLE_MAX_DEPTH and l[hl] > mid:
+                b.update(pattern="컵앤핸들", pivot=h[R], pivot_idx=R, handle=(R, end - 1), handle_depth=hd)
+                b["marks"] += [(R, h[R], "핸들 고점"), (hl, l[hl], "핸들 저점")]
+                return b
+
+    # 2) 이중 바닥: 베이스 저점 근처(4% 이내)의 저점 두 개 + 사이의 중간 고점
+    if depth >= CUP_MIN_DEPTH and length >= 35:
+        # 베이스 최저점(lo)과, 거기서 2주 이상 떨어진 저점들 중 가장 낮은 것을 W의 두 바닥으로 사용
+        lows = [i for i in _local_lows(l, pk + 3, end - 2)
+                if l[i] <= base_low * (1 + DB_TOL) and abs(i - lo) >= DB_MIN_GAP]
+        if lows:
+            other = min(lows, key=lambda i: l[i])
+            a, z = min(lo, other), max(lo, other)
+            M = a + int(np.argmax(h[a:z + 1]))
+            broken = c is not None and z + 1 < end and c[z + 1:end].max() > h[M]   # 이미 돌파가 끝난 W
+            if a < M < z and h[M] / max(l[a], l[z]) - 1 >= DB_MIN_RISE and h[M] < left and not broken:
+                b.update(pattern="이중 바닥", pivot=h[M], pivot_idx=M)
+                b["marks"] = [(pk, left, "좌측 고점"), (a, l[a], "첫 저점"), (M, h[M], "중간 고점"),
+                              (z, l[z], "둘째 저점")]
+                return b
+
+    # 3) 평평한 베이스
+    if depth <= FLAT_MAX:
+        b.update(pattern="평평한 베이스", pivot=left, pivot_idx=pk)
+        return b
+
+    # 4) 컵(손잡이 없음)
+    if length >= 35 and h[lo:end].max() >= left * 0.85:
+        b.update(pattern="컵(손잡이 없음)", pivot=left, pivot_idx=pk)
+        return b
+
+    b.update(pattern="베이스(패턴 불명확)", pivot=left, pivot_idx=pk)
+    return b
+
+
+def base_note(b: dict, idx) -> str:
+    """피벗 산출 근거 문장."""
+    d = lambda i: pd.Timestamp(idx[i]).strftime("%y-%m-%d")  # noqa: E731
+    p = lambda x: f"{x:,.2f}" if x < 1000 else f"{x:,.0f}"  # noqa: E731
+    pat, wk = b["pattern"], b["length"] / 5
+    tail = f" · 깊이 {b['depth']:.0%} · {wk:.0f}주"
+    if pat == "컵앤핸들":
+        R = b["pivot_idx"]
+        return (f"컵앤핸들: 좌측고점 {d(b['peak'])} {p(b['left_high'])} → 저점 {d(b['low'])} {p(b['base_low'])}"
+                f" → 핸들 고점 {d(R)} {p(b['pivot'])} = 피벗 (핸들 깊이 {b['handle_depth']:.0%})" + tail)
+    if pat == "이중 바닥":
+        (_, _, _), (a, la, _), (M, hm, _), (z, lz, _) = b["marks"]
+        return (f"이중 바닥: 저점 {d(a)} {p(la)} / {d(z)} {p(lz)}, 중간 고점 {d(M)} {p(hm)} = 피벗"
+                f" (좌측고점 {d(b['peak'])} {p(b['left_high'])})" + tail)
+    return f"{pat}: 구간 최고가 {d(b['pivot_idx'])} {p(b['pivot'])} = 피벗, 저점 {d(b['low'])} {p(b['base_low'])}" + tail
+
 
 def breakout_at(h, l, c, i):
-    """bar i 종가가 직전 베이스의 피벗을 처음 돌파했는가. 반환 (pivot, peak_idx, depth, kind) 또는 None.
+    """bar i 종가가 직전 베이스의 피벗을 처음 돌파했는가 → base dict(+kind) 또는 None.
     라이브 판정과 백테스트가 같은 함수를 쓴다."""
     if i < 1:
         return None
     for lb, md, kind in TIERS:
-        b = _base_at(h, l, i, lb, md)
-        if b and c[i] > b[0] and c[i - 1] <= b[0] * 1.0001:
-            return (*b, kind)
+        b = find_base(h, l, i, lb, md, c)
+        if b and c[i] > b["pivot"] and c[i - 1] <= b["pivot"] * 1.0001:
+            b["kind"] = kind
+            return b
     return None
 
 
-def rs_line_flag(c: pd.Series, bench: pd.Series | None):
-    """RS선(종목/지수) 52주 신고가 여부. '선행' = RS선은 신고가인데 주가는 아직 고점 아래(오닐의 강력한 신호)."""
+def current_base(h, l, end, c=None):
+    for lb, md, kind in TIERS:
+        b = find_base(h, l, end, lb, md, c)
+        if b:
+            b["kind"] = kind
+            return b
+    return None
+
+
+# ======================================================================
+# RS선
+# ======================================================================
+def rs_line_info(c: pd.Series, bench: pd.Series | None):
+    """RS선(종목÷지수)의 52주 신고가 여부와 추세.
+    rs_new_high: RS선이 52주 최고치(0.5% 이내) / rs_lead: 그런데 주가는 아직 고점 -3% 아래(선행 신고가)
+    rs_off_high: RS선의 52주 고점 대비 위치 / rs_trend: RS선이 50일 평균 위 & 50일 평균 상승 = '상승'"""
     if bench is None or len(bench) < 200:
-        return None
+        return {}
     b = bench.reindex(c.index).ffill()
     rs = (c / b).dropna()
     if len(rs) < 200:
+        return {}
+    hi = rs.iloc[-252:].max()
+    off = rs.iloc[-1] / hi - 1
+    ma = rs.rolling(50).mean()
+    up = bool(rs.iloc[-1] > ma.iloc[-1] and ma.iloc[-1] > ma.iloc[-11])
+    new_high = off >= -0.005
+    lead = bool(new_high and c.iloc[-1] < c.iloc[-252:].max() * 0.97)
+    if lead:
+        text = "★ 선행 신고가"
+    elif new_high:
+        text = "✔ 52주 신고가"
+    else:
+        text = f"✘ 고점 {off:+.0%} · {'상승' if up else '하락'}"
+    return {"rs_new_high": bool(new_high), "rs_lead": lead, "rs_off_high": off,
+            "rs_trend": "상승" if up else "하락", "rs_line": text}
+
+
+def rs_line_flag(c: pd.Series, bench: pd.Series | None):
+    """(하위 호환) '선행★' / '신고가' / '' / None"""
+    info = rs_line_info(c, bench)
+    if not info:
         return None
-    win = rs.iloc[-252:]
-    if rs.iloc[-1] < win.max() * 0.995:
-        return ""
-    price_hi = c.iloc[-252:].max()
-    return "선행★" if c.iloc[-1] < price_hi * 0.97 else "신고가"
+    return "선행★" if info["rs_lead"] else "신고가" if info["rs_new_high"] else ""
 
 
+# ======================================================================
+# 종목 분석
+# ======================================================================
 def analyze(df: pd.DataFrame, region: str = "KR", bench: pd.Series | None = None, now_utc=None):
     if df is None or len(df) < 120:
         return {"bp_status": "데이터 부족"}
@@ -97,63 +236,76 @@ def analyze(df: pd.DataFrame, region: str = "KR", bench: pd.Series | None = None
     if vf:
         v[t] = v[t] / vf
 
-    out = {"vol_est": bool(vf)}
-    rl = rs_line_flag(df["Close"].astype(float), bench)
-    if rl is not None:
-        out["rs_line"] = rl
+    out = {"vol_est": bool(vf), "vol50": vol50[t], "need_vol": vol50[t] * BO_VOL if vol50[t] > 0 else np.nan,
+           "today_vol": v[t], "today_vol_ratio": v[t] / vol50[t] if vol50[t] > 0 else np.nan}
+    out.update(rs_line_info(df["Close"].astype(float), bench))
 
     # --- 1) 최근 10일 내 돌파 이벤트 (가장 최근 것)
-    event = None
+    base, bo = None, None
     for i in range(t, max(t - 10, 60), -1):
         b = breakout_at(h, l, c, i)
         if b:
-            event = (i, *b)
+            base, bo = b, i
             break
 
-    if event:
-        i, pivot, pk, depth, kind = event
-        volr = v[i] / vol50[i] if vol50[i] and vol50[i] > 0 else np.nan
+    if base is not None:
+        pivot = base["pivot"]
+        volr = v[bo] / vol50[bo] if vol50[bo] and vol50[bo] > 0 else np.nan
         ext = c[t] / pivot - 1
-        out.update(pivot=pivot, base_weeks=(i - pk) / 5, base_depth=depth, bo_days=t - i,
-                   bo_vol=volr, ext=ext, base_kind=kind)
+        out.update(bo_days=t - bo, bo_vol=volr, bo_date=df.index[bo], ext=ext,
+                   bo_vol_ok=bool(not np.isnan(volr) and volr >= BO_VOL))
         if c[t] < pivot * 0.97:
             st = "돌파 실패"
         elif c[t] < pivot:
             st = "피벗 근접"          # 돌파 후 피벗 바로 아래로 되밀림 → 재돌파 감시
         elif ext > MAX_EXT:
             st = "추격 금지"
-        elif not np.isnan(volr) and volr >= BO_VOL:
+        elif out["bo_vol_ok"]:
             st = "매수 구간"
         else:
             st = "돌파(거래량 부족)"
+        end = bo
     else:
-        base = None
-        for lb, md, kind in TIERS:
-            base = _base_at(h, l, t + 1, lb, md)
-            if base:
-                break
-        if base:
-            pivot, pk, depth = base
-            ext = c[t] / pivot - 1
-            out.update(pivot=pivot, base_weeks=(t + 1 - pk) / 5, base_depth=depth, ext=ext, base_kind=kind)
-            st = "피벗 근접" if ext >= -0.05 else "베이스 형성 중"
+        base = current_base(h, l, t + 1, c)
+        if base is not None:
+            ext = c[t] / base["pivot"] - 1
+            out["ext"] = ext
+            if ext > MAX_EXT:
+                st = "추격 금지"
+            elif ext > 0:
+                st = "피벗 위(돌파 미확인)"     # 피벗 위지만 최근 10일 내 거래량 실린 첫 돌파가 없음
+            else:
+                st = "피벗 근접" if ext >= -0.05 else "베이스 형성 중"
+            end = t + 1
         else:
-            # 최근 25일 안에 고점이 있으면 → 베이스 없이 상승 중, 아니면 너무 깊음.
             # 유효한 베이스가 없으므로 피벗·손절·목표가를 제시하지 않는다 (고점 대비 거리만 참고용).
             pk = max(0, t - 195) + int(np.argmax(h[max(0, t - 195):t + 1]))
             out.update(from_pivot_high=c[t] / h[pk] - 1)
             st = "베이스 없음" if t - pk < MIN_BASE else "베이스 너무 깊음"
 
     out["bp_status"] = st
-    p = out.get("pivot")
-    if p:
-        out["buy_hi"] = p * (1 + MAX_EXT)
-        out["stop"] = p * (1 - STOP)
-        out["target"] = p * (1 + TARGET)
+    if base is not None:
+        idx = df.index
+        out.update(pivot=base["pivot"], pattern=base["pattern"], base_kind=base["kind"],
+                   base_weeks=base["length"] / 5, base_depth=base["depth"],
+                   pivot_note=base_note(base, idx), pivot_date=idx[base["pivot_idx"]],
+                   base_start=idx[base["peak"]], base_end=idx[min(end, t)],
+                   base_marks=[(idx[i], float(p), lab) for i, p, lab in base["marks"]],
+                   handle=(idx[base["handle"][0]], idx[base["handle"][1]]) if base.get("handle") else None,
+                   buy_hi=base["pivot"] * (1 + MAX_EXT))
+        # 손절·목표의 기준 매수가
+        if st in ("매수 구간", "돌파(거래량 부족)"):
+            out["entry_ref"], out["entry_basis"] = c[t], "현재가(지금 매수 시)"
+        elif st in ("피벗 근접", "베이스 형성 중"):
+            out["entry_ref"], out["entry_basis"] = base["pivot"], "피벗(돌파 시 매수)"
+        elif st == "피벗 위(돌파 미확인)":
+            out["entry_ref"], out["entry_basis"] = c[t], "현재가(매수 시)"
+        elif st == "돌파 실패":
+            out["entry_ref"], out["entry_basis"] = base["pivot"], "피벗(돌파일 매수 가정)"
+        if out.get("entry_ref"):
+            out["stop"] = out["entry_ref"] * (1 - STOP)
+            out["target"] = out["entry_ref"] * (1 + TARGET)
     return out
-
-
-MIN_RS_BUY = 80   # 백테스트(5년): RS 80↑ + 상승추세 조건에서 초과수익이 뚜렷 → 지금 매수 필수 조건
 
 
 def strong_stock(row: dict | None):
@@ -176,13 +328,42 @@ def action(bp: dict, market: dict | None, row: dict | None = None):
         if state.startswith("조정"):
             return "⚠ 시장 조정 — 소량만"
         return "⏸ 시장 약세 — 보류"
-    if st in ("피벗 근접", "돌파(거래량 부족)"):
+    if st in ("피벗 근접", "돌파(거래량 부족)", "피벗 위(돌파 미확인)"):
         return "👀 피벗 돌파+거래량 확인 시 매수" + ("" if buy_ok else " (시장 확인 필요)")
     if st == "추격 금지":
         return "✋ 눌림 후 재진입 대기"
     if st == "돌파 실패":
         return "❌ 보유 시 손절 점검"
     return "-"
+
+
+def rank_of(action_text: str, status: str) -> int:
+    a = str(action_text or "")
+    for i, prefix in enumerate(ACTION_ORDER):
+        if a.startswith(prefix):
+            return i
+    return STATUS_ORDER.get(status, 12)
+
+
+# ======================================================================
+# 보유 종목(내 매수가) 관리
+# ======================================================================
+def position(row: dict, buy_price: float) -> dict:
+    """내 매수가 기준 손익·손절·목표·매도 신호."""
+    price = row.get("price")
+    if not buy_price or price is None:
+        return {}
+    stop, target = buy_price * (1 - STOP), buy_price * (1 + TARGET)
+    pnl = price / buy_price - 1
+    sig = "보유"
+    if price <= stop:
+        sig = "🔴 손절! (매수가 -7% 이탈)"
+    elif pnl >= TARGET:
+        sig = "💰 익절 검토 (+20% 도달)"
+    elif row.get("ma50") and price < row["ma50"] and (row.get("today_vol_ratio") or 0) >= BO_VOL:
+        sig = "⚠ 50일선 대량 이탈"
+    return {"buy_price": buy_price, "pnl": pnl, "stop": stop, "target": target,
+            "entry_ref": buy_price, "entry_basis": "내 매수가", "sell_signal": sig}
 
 
 def annotate(rows: list[dict], prices: dict, markets: dict, bench: dict | None = None):
@@ -194,13 +375,17 @@ def annotate(rows: list[dict], prices: dict, markets: dict, bench: dict | None =
         bp = analyze(prices.get(r["ticker"]), session.region_of(r["market"]),
                      b["Close"] if b is not None else None)
         r.update(bp)
-        r["action"] = action(bp, markets.get(r["market"]), r)
-        r["bp_rank"] = PRIORITY.get(bp.get("bp_status"), 9)
+        m = markets.get(r["market"]) or {}
+        r["m_state"] = m.get("state", "-")
+        r["action"] = action(bp, m, r)
+        r["bp_rank"] = rank_of(r["action"], bp.get("bp_status"))
+        if r.get("buy_price"):
+            r.update(position(r, r["buy_price"]))
     return rows
 
 
 def buy_table(ldf: pd.DataFrame, tdf: pd.DataFrame):
-    """주도주 + 추세전환 후보를 합쳐 매수 시점 순으로 정렬."""
+    """주도주 + 추세전환 후보를 합쳐 '행동 우선순위 → 점수' 순으로 정렬."""
     parts = []
     if not ldf.empty:
         parts.append(ldf.assign(source="주도주"))
@@ -209,10 +394,10 @@ def buy_table(ldf: pd.DataFrame, tdf: pd.DataFrame):
     if not parts:
         return pd.DataFrame()
     df = pd.concat(parts, ignore_index=True)
-    df = (df.sort_values(["bp_rank", "score"], ascending=[True, False])
+    df = (df.sort_values(["bp_rank", "cs_score"], ascending=[True, False])
             .groupby("ticker", as_index=False, sort=False).agg(
                 {**{c: "first" for c in df.columns if c not in ("ticker", "source")},
                  "source": lambda s: "+".join(dict.fromkeys(s))}))
     df["_us"] = df["market"] == "US"
-    df = df.sort_values(["_us", "bp_rank", "score"], ascending=[True, True, False]).drop(columns="_us")
+    df = df.sort_values(["_us", "bp_rank", "cs_score"], ascending=[True, True, False]).drop(columns="_us")
     return df.reset_index(drop=True)

@@ -82,7 +82,7 @@ def find_trades(prices: dict, meta: dict, bench: dict, progress=None, log=print)
         vol50 = pd.Series(v).rolling(50).mean().shift(1).values
         ma50 = pd.Series(c).rolling(50).mean().values
         ma200 = pd.Series(c).rolling(200).mean().values
-        prior_hi = pd.Series(h).rolling(65).max().shift(1).values   # 돌파의 필요조건 (빠른 1차 필터)
+        volr_all = v / np.where(vol50 > 0, vol50, np.nan)                # 거래량 기준 미달 날은 건너뜀 (빠른 1차 필터)
         b = bench.get(mk)
         rs_line = None
         if b is not None:
@@ -93,13 +93,13 @@ def find_trades(prices: dict, meta: dict, bench: dict, progress=None, log=print)
 
         busy_until = -1
         for i in range(260, len(c)):
-            if i <= busy_until or not (c[i] > prior_hi[i]):
+            if i <= busy_until or not (volr_all[i] >= buypoint.BO_VOL and c[i] > c[i - 1]):
                 continue
             bo = buypoint.breakout_at(h, l, c, i)
             if not bo:
                 continue
-            pivot, pk, depth, kind = bo
-            volr = v[i] / vol50[i] if vol50[i] > 0 else np.nan
+            pivot, pk, depth, kind = bo["pivot"], bo["peak"], bo["depth"], bo["kind"]
+            volr = volr_all[i]
             ext = c[i] / pivot - 1
             if not (volr >= buypoint.BO_VOL and ext <= buypoint.MAX_EXT):
                 continue
@@ -121,6 +121,7 @@ def find_trades(prices: dict, meta: dict, bench: dict, progress=None, log=print)
                 "ticker": t, "market": mk, "date": d0, "exit_date": d1, "entry": entry, "exit": px,
                 "ret": px / entry - 1, "days": j - i, "reason": why, "bench_ret": bret,
                 "vol_ratio": volr, "ext": ext, "depth": depth, "base_weeks": (i - pk) / 5, "base_kind": kind,
+                "pattern": bo["pattern"], "pivot": pivot,
                 "rs": float(rs_rank.iloc[i]) if rs_rank is not None and not np.isnan(rs_rank.iloc[i]) else np.nan,
                 "trend_ok": bool(c[i] > ma50[i] > ma200[i]),
                 "market_ok": bool(mser.asof(d0)) if mser is not None and len(mser) and d0 >= mser.index[0] else None,
@@ -171,6 +172,14 @@ def summarize(trades: pd.DataFrame):
     rows = []
     for label, g in groups:
         rows.append(_stats(g, label))
+    for pat in ("컵앤핸들", "이중 바닥", "평평한 베이스", "컵(손잡이 없음)", "베이스(패턴 불명확)"):
+        g = t[strong & (t["pattern"] == pat)]
+        if len(g):
+            rows.append(_stats(g, f"  패턴 {pat} — '🟢' 조건"))
+    for pat in ("컵앤핸들", "이중 바닥", "평평한 베이스", "컵(손잡이 없음)", "베이스(패턴 불명확)"):
+        g = t[t["pattern"] == pat]
+        if len(g):
+            rows.append(_stats(g, f"  패턴 {pat} — 전체 돌파"))
     for mk in ("KOSPI", "KOSDAQ", "US"):
         g = t[strong & (t["market"] == mk)]
         if len(g):

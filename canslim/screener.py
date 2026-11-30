@@ -120,7 +120,29 @@ def market_direction(df: pd.DataFrame | None):
         else:
             state, score, ok = "하락 추세", 0.0, False
     text = f"{state} | 지수 {last:,.2f}, 50일선 대비 {last / m50 - 1:+.1%}, 200일선 대비 {last / m200 - 1:+.1%}, 분배일 {dist}"
-    return {"state": state, "score": score, "text": text, "buy_ok": ok}
+    return {"state": state, "score": score, "text": text, "buy_ok": ok, "last": last, "ma50": m50, "ma200": m200,
+            "m50_up": bool(m50_up), "dist": dist, "rally": rally_status(df), "date": df.index[-1]}
+
+
+def market_detail(md: dict, label: str) -> str:
+    """시장(M) 판정 근거를 사람이 읽을 수 있게."""
+    if "last" not in md:
+        return f"[{label}] 데이터 없음"
+    ck = lambda ok: "✔" if ok else "✘"  # noqa: E731
+    L = [f"[{label}]  {md['state']}   ({pd.Timestamp(md['date']):%Y-%m-%d} 기준)",
+         f"  지수 {md['last']:,.2f}  |  50일선 {md['ma50']:,.2f} ({md['last'] / md['ma50'] - 1:+.1%})  |  200일선 {md['ma200']:,.2f} ({md['last'] / md['ma200'] - 1:+.1%})",
+         f"  {ck(md['last'] > md['ma50'])} 지수 > 50일선   {ck(md['ma50'] > md['ma200'])} 50일선 > 200일선   "
+         f"{ck(md['m50_up'])} 50일선 상승 중   {ck(md['dist'] < 6)} 최근 25일 분배일 {md['dist']}일 (5일 이하)"]
+    r = md.get("rally")
+    if r and r["kind"] == "ftd":
+        L.append(f"  ✔ 바닥 반등 {r['day']}일째에 팔로스루 데이 발생 ({'오늘' if r['ftd_ago'] == 0 else str(r['ftd_ago']) + '일 전'})"
+                 " — 지수 +1.25%↑ & 거래량 전날보다 증가")
+    elif r and r["kind"] == "rally":
+        L.append(f"  … 바닥 반등 시도 {r['day']}일째 — 4일째 이후 지수 +1.25%↑ & 거래량 증가(팔로스루)가 나와야 상승 전환 확인")
+    else:
+        L.append("  ✘ 최근 60일 안에 의미 있는 바닥 반등 없음")
+    L.append("  → 신규 매수 " + ("허용 (🟢)" if md["buy_ok"] else "보류 — '🟢 지금 매수!'가 뜨지 않음"))
+    return "\n".join(L)
 
 
 # ======================================================================
@@ -301,46 +323,44 @@ def _flag(ok):
 
 
 def score_leader(r: dict, m_score: float):
-    """현재 주도주 점수 (100점 만점)."""
-    s, flags = 0.0, {}
+    """현재 주도주 점수 (100점 만점) + 항목별 O/X + 점수 내역."""
+    pts, flags = {}, {}
     qg, ag = r.get("q_growth"), r.get("a_growth")
     # C (20)
-    if qg is not None:
-        s += 20 if qg >= 0.25 else 10 if qg >= 0.15 else 0
+    pts["C"] = 0 if qg is None else 20 if qg >= 0.25 else 10 if qg >= 0.15 else 0
     flags["C"] = _flag(None if qg is None else qg >= 0.25)
     # A (15)
-    if ag is not None:
-        s += 15 if ag >= 0.25 else 8 if ag >= 0.10 else 0
+    pts["A"] = 0 if ag is None else 15 if ag >= 0.25 else 8 if ag >= 0.10 else 0
     flags["A"] = _flag(None if ag is None else ag >= 0.25)
     # N (15)
     fh = r["from_high"]
-    s += 15 if fh >= -0.05 else 10 if fh >= -0.10 else 5 if fh >= -0.15 else 0
+    pts["N"] = 15 if fh >= -0.05 else 10 if fh >= -0.10 else 5 if fh >= -0.15 else 0
     flags["N"] = _flag(fh >= -0.15)
     # S (10)
-    s += 6 if r["ud_ratio"] >= 1.2 else 3 if r["ud_ratio"] >= 1.0 else 0
-    s += 4 if r["vol_surge"] >= 1.5 else 0
+    pts["S"] = (6 if r["ud_ratio"] >= 1.2 else 3 if r["ud_ratio"] >= 1.0 else 0) + (4 if r["vol_surge"] >= 1.5 else 0)
     flags["S"] = _flag(r["ud_ratio"] >= 1.0)
     # L (25)
     rs = r.get("rs") or 0
-    s += 25 if rs >= 90 else 18 if rs >= 80 else 10 if rs >= 70 else 0
+    pts["L"] = 25 if rs >= 90 else 18 if rs >= 80 else 10 if rs >= 70 else 0
     flags["L"] = _flag(rs >= 80)
     # I (5) — 미장: 기관 보유비율 / 국장: 외국인 보유율 + 최근 외국인·기관 순매수
     inst, flow = r.get("inst"), r.get("flow_net")
     if r.get("market") == "US":
-        if inst is not None:
-            s += 5 if 0.2 <= inst <= 0.9 else 2
+        pts["I"] = 0 if inst is None else 5 if 0.2 <= inst <= 0.9 else 2
         flags["I"] = _flag(None if inst is None else inst >= 0.2)
     else:
         ok = None
+        pts["I"] = 0
         if inst is not None or flow is not None:
-            pts = (3 if (inst or 0) >= 0.10 else 1) + (2 if (flow or 0) > 0 else 0)
-            s += pts
-            ok = pts >= 4 or (flow or 0) > 0
+            pts["I"] = (3 if (inst or 0) >= 0.10 else 1) + (2 if (flow or 0) > 0 else 0)
+            ok = pts["I"] >= 4 or (flow or 0) > 0
         flags["I"] = _flag(ok)
     # M (10)
-    s += 10 * m_score
+    pts["M"] = round(10 * m_score)
     flags["M"] = _flag(m_score >= 0.8)
-    return round(s, 1), flags
+    total = sum(pts.values())
+    flags["score_detail"] = " ".join(f"{k}{v}" for k, v in pts.items()) + f" = {total}"
+    return float(total), flags
 
 
 def score_turnaround(r: dict, m_score: float):
@@ -449,11 +469,12 @@ def run_scan(universe: list[dict], bench: dict[str, pd.DataFrame], *, top_n=30,
     leaders = []
     for r in map(merge, lead_c):
         sc, flags = score_leader(r, m_scores.get(r["market"], 0.5))
-        leaders.append({**r, "score": sc, **flags})
+        leaders.append({**r, "score": sc, "cs_score": sc, **flags})
     turns = []
     for r in map(merge, turn_c):
         sc, sig = score_turnaround(r, m_scores.get(r["market"], 0.5))
-        turns.append({**r, "score": sc, "signals": sig})
+        cs, flags = score_leader(r, m_scores.get(r["market"], 0.5))   # 매수 시점 탭은 CAN SLIM 점수로 통일
+        turns.append({**r, **flags, "score": sc, "cs_score": cs, "signals": sig})
 
     buypoint.annotate(leaders, prices, markets, bench)
     buypoint.annotate(turns, prices, markets, bench)
@@ -494,6 +515,6 @@ def evaluate(items: list[dict], bench: dict, *, prices: dict | None = None, with
                 r["name"] = f["name"]
     for r in ok:
         sc, flags = score_leader(r, markets.get(r["market"], {}).get("score", 0.5))
-        r.update(score=sc, **flags)
+        r.update(score=sc, cs_score=sc, **flags)
     buypoint.annotate(ok, prices, markets, bench)
     return pd.DataFrame(rows), prices
