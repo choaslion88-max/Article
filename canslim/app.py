@@ -27,7 +27,8 @@ WATCH_STATUSES = ("피벗 근접", "돌파(거래량 부족)", "매수 구간")
 
 BUY_COLS = [
     ("rank", "순위", 45), ("market", "시장", 65), ("code", "코드", 80), ("name", "종목명", 150),
-    ("action", "판단", 200), ("bp_status", "상태", 110), ("m_state", "시장(M)", 140), ("price", "현재가", 90),
+    ("action", "판단", 200), ("buy_reason", "판단 사유", 300), ("bp_status", "상태", 110),
+    ("m_state", "시장(M)", 140), ("price", "현재가", 90),
     ("pattern", "패턴", 110), ("pivot", "피벗(매수 기준가)", 115), ("buy_hi", "매수 상한(+5%)", 110),
     ("ext", "피벗 대비", 75), ("bo_vol", "돌파일 거래량(기준 1.4배↑)", 170),
     ("today_vol_ratio", "오늘 거래량(50일 평균 대비)", 175), ("need_vol", "돌파 필요 거래량", 120),
@@ -38,7 +39,8 @@ BUY_COLS = [
 WATCH_COLS = [
     ("market", "시장", 65), ("code", "코드", 80), ("name", "종목명", 150),
     ("buy_price", "내 매수가", 90), ("pnl", "수익률", 70), ("sell_signal", "보유 신호", 190),
-    ("action", "매수 판단", 200), ("bp_status", "상태", 110), ("m_state", "시장(M)", 140),
+    ("action", "매수 판단", 200), ("buy_reason", "판단 사유", 300), ("bp_status", "상태", 110),
+    ("m_state", "시장(M)", 140),
     ("price", "현재가", 90), ("pattern", "패턴", 110), ("pivot", "피벗(매수 기준가)", 115), ("ext", "피벗 대비", 75),
     ("bo_vol", "돌파일 거래량(기준 1.4배↑)", 170), ("today_vol_ratio", "오늘 거래량(50일 평균 대비)", 175),
     ("entry_basis", "손절·목표 기준가", 140), ("stop", "손절가(-7%)", 95), ("target", "1차 목표(+20%)", 105),
@@ -302,7 +304,7 @@ class App(tk.Tk):
                             **({"height": height} if height else {}))
         for key, title, w in cols:
             tree.heading(key, text=title, command=lambda k=key, t=tree: self._sort(t, k, False))
-            anchor = "w" if key in ("name", "signals", "조건", "action", "pivot_note", "sell_signal") else "center"
+            anchor = "w" if key in ("name", "signals", "조건", "action", "pivot_note", "sell_signal", "buy_reason") else "center"
             tree.column(key, width=w, minwidth=40, anchor=anchor, stretch=False)
         ys = ttk.Scrollbar(frame, orient="vertical", command=tree.yview)
         xs = ttk.Scrollbar(frame, orient="horizontal", command=tree.xview)
@@ -316,6 +318,7 @@ class App(tk.Tk):
         tree.tag_configure("us", background="#f0f6ff")
         tree.tag_configure("buy", background="#c8f7c5", font=(FONT[0], 10, "bold"))
         tree.tag_configure("weak", background="#eef7d9")
+        tree.tag_configure("cand", background="#d6eaf8", font=(FONT[0], 10, "bold"))
         tree.tag_configure("watch", background="#fff6bf")
         tree.tag_configure("sell", background="#f9d0cc", font=(FONT[0], 10, "bold"))
         tree.tag_configure("take", background="#e8daef", font=(FONT[0], 10, "bold"))
@@ -365,7 +368,8 @@ class App(tk.Tk):
             act = str(row.get("action") or "")
             sell = str(row.get("sell_signal") or "")
             tag = ("sell" if sell.startswith(("🔴", "⚠")) else "take" if sell.startswith("💰")
-                   else "buy" if act == buypoint.BUY_NOW else "weak" if act.startswith("🟡")
+                   else "buy" if act == buypoint.BUY_NOW else "cand" if act.startswith("🔵")
+                   else "weak" if act.startswith("🟡")
                    else "watch" if act.startswith("👀") else ("us" if row.get("market") == "US" else "kr"))
             iid = str(row.get("ticker"))
             if tree.exists(iid):
@@ -612,10 +616,15 @@ class App(tk.Tk):
         if not now.empty:
             self._notify(now.to_dict("records"), "스캔 결과")
             return
+        cand = bdf[bdf["action"].astype(str).str.startswith("🔵")]
         weak = bdf[bdf["action"].astype(str).str.startswith("🟡")]
         blocked = bdf[(bdf["bp_status"] == "매수 구간") & bdf["action"].astype(str).str.startswith(("⏸", "⚠"))]
         watch = bdf[bdf["bp_status"] == "피벗 근접"]
         msg = "지금 매수 조건을 모두 충족한 종목이 없습니다.\n"
+        for _, r in cand.head(8).iterrows():
+            msg += f"\n{r['action']} — {r['name']} ({r['code']})\n    {r.get('buy_reason', '')}"
+        if not cand.empty:
+            msg += "\n"
         if not weak.empty:
             msg += f"\n🟡 약한 신호(RS·추세 부족): {', '.join(weak['name'].head(5))}"
         if not blocked.empty:
@@ -736,7 +745,7 @@ class App(tk.Tk):
                 row.update(bp)
                 m = markets.get(r["market"]) or {}
                 row["m_state"] = m.get("state", "-")
-                row["action"] = buypoint.action(bp, m, row)
+                row["action"], row["buy_reason"] = buypoint.decide(bp, m, row)
                 row["bp_rank"] = buypoint.rank_of(row["action"], bp.get("bp_status"))
                 if row.get("buy_price"):
                     row.update(buypoint.position(row, row["buy_price"]))
@@ -1004,6 +1013,10 @@ HELP = """[🎯 매수 시점 탭]
    ④ 시장(M)이 '상승 추세' 또는 '상승 전환 확인(팔로스루)'  → [📋 시장 판정 근거] 버튼에서 항목별 확인
    ⑤ 주가 > 50일선 > 200일선, RS 80 이상
  🟡 약한 신호 = ①~④는 충족했지만 ⑤ 미달 (5년 백테스트에서 지수 대비 초과수익 없음)
+ ①~⑤(기술적 매수 조건)를 모두 충족해도 아래에 해당하면 '지금 매수!' 대신 🔵로 표시 ('판단 사유' 칸 참고)
+   🔵 기술적 매수 후보(C 미충족) = 최근 분기 EPS 전년동기 대비 +25% 미만 또는 실적 데이터 없음
+   🔵 피벗 유효성 확인 필요 = 베이스 패턴 불명확 → '판단 사유'에 피벗 산정 근거 표시
+   둘 다 해당하면 두 사유를 함께 표시
 
 [피벗(매수 기준가)은 차트 패턴에서 산출] — '패턴'·'피벗 근거' 칸, 차트의 ★ 표시
  컵앤핸들   : 컵(깊이 12%↑, 6주↑) 오른쪽이 좌측 고점 85%↑ 회복 후 1~5주·깊이 2~12% 손잡이 → 피벗 = 손잡이 고점

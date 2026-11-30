@@ -162,12 +162,15 @@ def summarize(trades: pd.DataFrame):
         ("① 전체 돌파 신호 (거래량 1.4배↑, 피벗 +5% 이내)", t),
         ("② ① + 시장 OK", t[mo]),
         ("③ ② + 주가>50일선>200일선", t[buy_now]),
-        ("④ ③ + RS 80↑  = '🟢 지금 매수!' 조건", t[strong]),
+        ("④ ③ + RS 80↑  = 기술적 매수 조건(🟢·🔵)", t[strong]),
         ("⑤ ④ + RS 90↑", t[buy_now & (t["rs"] >= 90)]),
         ("⑥ ④ + RS선 신고가", t[strong & (t["rs_line_high"] == True)]),  # noqa: E712
         ("⑦ ④ + 거래량 2배↑", t[strong & (t["vol_ratio"] >= 2.0)]),
         ("⑧ 시장 약세일 때 돌파 (보류했어야 할 신호)", t[t["market_ok"] == False]),  # noqa: E712
         ("⑨ 시장 OK지만 RS 80 미만/추세 미달 (🟡 약한 신호)", t[mo & ~strong]),
+        ("⑩ ④ + 패턴 명확 (🟢 조건 중 검증 가능한 부분 · C는 과거 실적 없어 미반영)",
+         t[strong & (t["pattern"] != buypoint.UNCLEAR_PATTERN)]),
+        ("⑪ ④ 중 패턴 불명확 (🔵 피벗 유효성 확인 필요)", t[strong & (t["pattern"] == buypoint.UNCLEAR_PATTERN)]),
     ]
     rows = []
     for label, g in groups:
@@ -175,7 +178,7 @@ def summarize(trades: pd.DataFrame):
     for pat in ("컵앤핸들", "이중 바닥", "평평한 베이스", "컵(손잡이 없음)", "베이스(패턴 불명확)"):
         g = t[strong & (t["pattern"] == pat)]
         if len(g):
-            rows.append(_stats(g, f"  패턴 {pat} — '🟢' 조건"))
+            rows.append(_stats(g, f"  패턴 {pat} — 기술적 매수 조건"))
     for pat in ("컵앤핸들", "이중 바닥", "평평한 베이스", "컵(손잡이 없음)", "베이스(패턴 불명확)"):
         g = t[t["pattern"] == pat]
         if len(g):
@@ -183,11 +186,11 @@ def summarize(trades: pd.DataFrame):
     for mk in ("KOSPI", "KOSDAQ", "US"):
         g = t[strong & (t["market"] == mk)]
         if len(g):
-            rows.append(_stats(g, f"  {mk} — '🟢 지금 매수!' 조건"))
+            rows.append(_stats(g, f"  {mk} — 기술적 매수 조건"))
     for y in sorted(t["date"].dt.year.unique()):
         g = t[strong & (t["date"].dt.year == y)]
         if len(g):
-            rows.append(_stats(g, f"  {y}년 — '🟢 지금 매수!' 조건"))
+            rows.append(_stats(g, f"  {y}년 — 기술적 매수 조건"))
     return pd.DataFrame(rows)
 
 

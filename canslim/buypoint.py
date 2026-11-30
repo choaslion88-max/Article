@@ -19,8 +19,12 @@
    - 베이스 형성 중 / 베이스 없음(신고가 진행) / 베이스 너무 깊음
 3. 손절·목표는 '실제 매수가' 기준: 지금 매수 가능한 종목은 현재가, 아직 돌파 전이면 피벗(돌파 시 매수),
    관심종목에 내 매수가를 입력했으면 그 가격.  손절 -7%, 1차 목표 +20% (오닐: 7~8% 손절, 20~25% 익절)
-4. '🟢 지금 매수!' = 매수 구간 + 시장(M) '상승 추세'/'상승 전환 확인(팔로스루)'
+4. 기술적 매수 조건 = 매수 구간 + 시장(M) '상승 추세'/'상승 전환 확인(팔로스루)'
    + 주가 > 50일선 > 200일선 + RS 80 이상 (5년 백테스트에서 이 조건일 때 지수 대비 초과수익이 뚜렷)
+5. 최종 판단: 기술적 매수 조건을 모두 충족해도
+   - C(최근 분기 EPS +25% 이상) 미충족 → '🔵 기술적 매수 후보(C 미충족)'
+   - 베이스 패턴 불명확 → '🔵 피벗 유효성 확인 필요' (+ 피벗 산정 근거 표시)
+   - 둘 다 → 두 사유를 함께 표시. 둘 다 통과해야 '🟢 지금 매수!'
 """
 from __future__ import annotations
 
@@ -43,10 +47,10 @@ CUP_MIN_DEPTH = 0.12
 TIERS = ((195, 0.50, "장기"), (65, 0.25, "단기"))
 
 # 화면 정렬 순서 (행동 우선)
-ACTION_ORDER = [BUY_NOW, "🟡", "⚠", "⏸"]
-STATUS_ORDER = {"피벗 근접": 4, "돌파(거래량 부족)": 5, "피벗 위(돌파 미확인)": 5, "베이스 형성 중": 6,
-                "추격 금지": 7, "돌파 실패": 8, "베이스 없음": 9, "베이스 너무 깊음": 10, "데이터 부족": 11}
-RANK_TEXT = "정렬 기준: ① 판단(🟢 지금 매수 → 🟡 약한 신호 → ⚠/⏸ 시장 대기 → 👀 피벗 근접 → 돌파·거래량 부족 → 베이스 형성 중 → 추격 금지 → 돌파 실패) ② 같은 단계 안에서는 CAN SLIM 점수 높은 순"
+ACTION_ORDER = [BUY_NOW, "🔵", "🟡", "⚠", "⏸"]
+STATUS_ORDER = {"피벗 근접": 5, "돌파(거래량 부족)": 6, "피벗 위(돌파 미확인)": 6, "베이스 형성 중": 7,
+                "추격 금지": 8, "돌파 실패": 9, "베이스 없음": 10, "베이스 너무 깊음": 11, "데이터 부족": 12}
+RANK_TEXT = "정렬 기준: ① 판단(🟢 지금 매수 → 🔵 기술적 매수 후보·피벗 확인 필요 → 🟡 약한 신호 → ⚠/⏸ 시장 대기 → 👀 피벗 근접 → 돌파·거래량 부족 → 베이스 형성 중 → 추격 금지 → 돌파 실패) ② 같은 단계 안에서는 CAN SLIM 점수 높은 순"
 
 
 # ======================================================================
@@ -315,7 +319,47 @@ def strong_stock(row: dict | None):
     return bool(row["price"] > row["ma50"] > row["ma200"] and row["rs"] >= MIN_RS_BUY)
 
 
+UNCLEAR_PATTERN = "베이스(패턴 불명확)"
+C_MIN = 0.25            # C: 최근 분기 EPS 전년동기 대비 +25% 이상 (점수 배점의 C 기준과 동일)
+LABEL_NO_C = "기술적 매수 후보(C 미충족)"
+LABEL_PIVOT = "피벗 유효성 확인 필요"
+
+
+def _missing(x):
+    return x is None or (isinstance(x, float) and np.isnan(x))
+
+
+def final_checks(bp: dict, row: dict | None):
+    """기술적 매수 조건을 모두 충족한 종목의 최종 확인.
+    반환: (미충족 항목 라벨 목록, 사유 설명 목록). 둘 다 비어 있으면 '지금 매수!'."""
+    labels, reasons = [], []
+    qg = (row or {}).get("q_growth")
+    if _missing(qg) or qg < C_MIN:
+        labels.append(LABEL_NO_C)
+        cur = "데이터 없음" if _missing(qg) else f"{qg:+.0%}"
+        reasons.append(f"C 미충족: 최근 분기 EPS 전년동기 대비 {cur} (기준 +25% 이상)")
+    if bp.get("pattern") == UNCLEAR_PATTERN:
+        labels.append(LABEL_PIVOT)
+        reasons.append("베이스 패턴 불명확 → 피벗 산정 근거: " + str(bp.get("pivot_note") or "구간 최고가"))
+    return labels, reasons
+
+
+def decide(bp: dict, market: dict | None, row: dict | None = None):
+    """최종 매수 판단 → (판단 문구, 판단 사유). 매수 시점 분석·점수·가격은 바꾸지 않고 문구만 결정한다."""
+    act = _technical_action(bp, market, row)
+    if act != BUY_NOW:
+        return act, ""
+    labels, reasons = final_checks(bp, row)
+    if not labels:
+        return BUY_NOW, ""
+    return "🔵 " + " · ".join(labels), " / ".join(reasons)
+
+
 def action(bp: dict, market: dict | None, row: dict | None = None):
+    return decide(bp, market, row)[0]
+
+
+def _technical_action(bp: dict, market: dict | None, row: dict | None = None):
     st = bp.get("bp_status")
     state = (market or {}).get("state", "")
     buy_ok = (market or {}).get("buy_ok", False)
@@ -342,7 +386,7 @@ def rank_of(action_text: str, status: str) -> int:
     for i, prefix in enumerate(ACTION_ORDER):
         if a.startswith(prefix):
             return i
-    return STATUS_ORDER.get(status, 12)
+    return STATUS_ORDER.get(status, 13)
 
 
 # ======================================================================
@@ -377,7 +421,7 @@ def annotate(rows: list[dict], prices: dict, markets: dict, bench: dict | None =
         r.update(bp)
         m = markets.get(r["market"]) or {}
         r["m_state"] = m.get("state", "-")
-        r["action"] = action(bp, m, r)
+        r["action"], r["buy_reason"] = decide(bp, m, r)
         r["bp_rank"] = rank_of(r["action"], bp.get("bp_status"))
         if r.get("buy_price"):
             r.update(position(r, r["buy_price"]))
