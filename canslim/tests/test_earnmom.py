@@ -1,0 +1,80 @@
+import os, sys
+import numpy as np, pandas as pd
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import earnmom as em
+
+
+def base(**kw):
+    r = {"ticker": "X", "market": "US", "price": 100.0,
+         "fy1_eps": 5.5, "fy1_eps_30d": 5.0, "fy2_eps": 6.6, "fy2_eps_30d": 6.0,
+         "fy1_up30": 6, "fy1_down30": 0, "fy2_up30": 5, "fy2_down30": 0, "fy1_analysts": 10, "fy2_analysts": 9,
+         "q_growth": 0.30, "q_growth_prev": 0.20, "surprise_last": 0.12, "surprise_beats": 4,
+         "rs": 92, "fcf": 1e9, "de_ratio": 50.0}
+    r.update(kw)
+    return em.add_metrics(r)
+
+
+def test_aaii_pass_and_each_failure():
+    ok, c, fails = em.aaii_check(base())
+    assert ok and not fails and all(c.values())
+    assert not em.aaii_check(base(fy1_eps=5.2))[0]                     # 올해 +4% → 탈락
+    assert not em.aaii_check(base(fy2_eps=6.2))[0]                     # 내년 +3.3% → 탈락
+    assert not em.aaii_check(base(fy2_down30=1))[0]                    # 내년 하향 1건 → 탈락 (기본: 올해·내년)
+    assert em.aaii_check(base(fy2_down30=1), {"down_scope": "fy1"})[0]  # 올해만 보면 통과
+    assert not em.aaii_check(base(fy1_analysts=4))[0]                  # 애널리스트 4명 → 탈락
+    ok, c, fails = em.aaii_check(base(fy1_eps_30d=-1.0))                 # 30일 전 적자 전망 → 비율 산정 불가
+    assert not ok and any("데이터 없음" in f for f in fails)
+    ok, c, fails = em.aaii_check(base(fy1_down30=None, fy2_down30=None))
+    assert not ok and any("하향" in f and "데이터 없음" in f for f in fails)
+
+
+def test_score_full_and_components():
+    total, pts, detail = em.score(base())
+    # 전망상향: 10+10 + 하향0건 5 + 상향비율(11/19=0.58→만점) 5 = 30
+    assert pts["전망상향"] == 30 and pts["EPS성장"] == 20 and pts["서프라이즈"] == 20 and pts["상대강도"] == 15
+    # PEG: PE=100/5.5=18.2, 성장 20% → PEG 0.91 → 10
+    assert pts["밸류"] == 10 and pts["재무"] == 5 and total == 100 and detail.endswith("= 100")
+    t2, p2, _ = em.score(base(fy1_eps=5.1, fy2_down30=2, q_growth=0.10, q_growth_prev=0.2,
+                              surprise_last=-0.03, surprise_beats=2, rs=65, fcf=-1, de_ratio=250, price=600))
+    assert p2["전망상향"] < 20 and p2["EPS성장"] == 4 and p2["서프라이즈"] == 4 and p2["상대강도"] == 6
+    assert p2["밸류"] == 0 and p2["재무"] == 0
+
+
+def test_missing_data_not_rewarded():
+    r = base(fy1_down30=None, fy2_down30=None, fy1_up30=None, fy2_up30=None)
+    assert r["down30"] is None and r["up_ratio"] is None
+    _, pts, _ = em.score(r)
+    assert pts["전망상향"] == 20                                         # 하향 0건 점수 없음
+    _, pts2, _ = em.score(base(fy1_analysts=2, fy2_analysts=2))
+    assert pts2["전망상향"] == 0                                         # 커버리지 부족
+    _, pts3, _ = em.score(base(q_growth=None, q_eps_note="흑자전환", surprise_last=None, surprise_beats=None))
+    assert pts3["EPS성장"] == 0 and pts3["서프라이즈"] == 0
+
+
+def test_validate_no_lookahead_groups():
+    idx = pd.bdate_range(end="2026-11-30", periods=300)
+    rows, prices = [], {}
+    rng = np.random.default_rng(0)
+    for i in range(40):
+        up = i < 20
+        t = f"T{i}"
+        drift = 0.25 if up else 0.0
+        c = 100 * np.r_[np.ones(240), np.linspace(1, 1 + drift, 60)] * (1 + rng.normal(0, 0.001, 300))
+        prices[t] = pd.DataFrame({"Close": c}, index=idx)
+        e90, e60 = 5.0, (5.5 if up else 4.9)                            # 90→60일 전 상향/하향
+        rows.append({"ticker": t, "market": "US", "fy1_eps_90d": e90, "fy1_eps_60d": e60, "fy1_eps_30d": e60,
+                     "fy2_eps_90d": 6.0, "fy2_eps_60d": 6.0 * e60 / e90, "fy2_eps_30d": 6.0 * e60 / e90})
+    v = em.validate(pd.DataFrame(rows), prices)
+    g = v[(v["시점"] == "60일 전") & (v["그룹"].str.contains("AAII"))].iloc[0]
+    assert g["종목 수"] == 20 and g["초과수익"] > 0.05
+
+
+def test_tracking():
+    idx = pd.bdate_range(end="2026-11-30", periods=50)
+    prices = {"A": pd.DataFrame({"Close": np.linspace(100, 120, 50)}, index=idx)}
+    bench = {"US": pd.DataFrame({"Close": np.linspace(1000, 1050, 50)}, index=idx)}
+    picks = pd.DataFrame([{"ticker": "A", "name": "A", "market": "US", "price": 100.0, "score": 80,
+                           "list": "AAII 5% 상향", "date": str(idx[0].date())}])
+    summ, det = em.tracking(picks, prices, bench)
+    assert abs(det.iloc[0]["수익률"] - 0.2) < 1e-9 and abs(det.iloc[0]["초과수익"] - 0.15) < 1e-9
+    assert summ.iloc[0]["종목수"] == 1

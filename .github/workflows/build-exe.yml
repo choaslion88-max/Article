@@ -32,7 +32,23 @@ jobs:
           $p = Start-Process -FilePath dist\CANSLIM_Screener.exe -ArgumentList "--selftest" -Wait -PassThru
           Get-Content selftest.log -ErrorAction SilentlyContinue
           if ($p.ExitCode -ne 0) { exit 1 }
+      - name: Build exe (실적 모멘텀 스크리너)
+        run: >
+          python -m PyInstaller --noconfirm --onefile --windowed --name EarningsMomentum_Screener
+          --collect-all yfinance --collect-all curl_cffi --collect-all FinanceDataReader
+          --collect-data certifi --hidden-import matplotlib.backends.backend_tkagg em_app.py
+      - name: Smoke test exe (실적 모멘텀)
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $p = Start-Process -FilePath dist\EarningsMomentum_Screener.exe -ArgumentList "--selftest" -Wait -PassThru
+          Get-Content selftest_em.log -ErrorAction SilentlyContinue
+          if ($p.ExitCode -ne 0) { exit 1 }
       - uses: actions/upload-artifact@v4
         with:
           name: CANSLIM_Screener-windows
           path: canslim/dist/CANSLIM_Screener.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: EarningsMomentum_Screener-windows
+          path: canslim/dist/EarningsMomentum_Screener.exe

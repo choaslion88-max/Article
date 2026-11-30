@@ -148,9 +148,12 @@
 - 종목 목록: 국장은 KRX → 실패 시 네이버 시총순위 → 내장 목록 순, 미장 S&P500 목록은 위키백과
 - API 키나 회원가입은 필요 없습니다. 인터넷만 연결되어 있으면 됩니다.
 
+## 함께 들어 있는 프로그램: 실적 모멘텀 스크리너
+`EarningsMomentum_Screener.exe`는 애널리스트 EPS 전망치 상향(AAII 5% 상향 전략)과 실적 모멘텀 점수로 종목을 찾는 별도 프로그램입니다. 자세한 내용은 [EARNINGS_MOMENTUM.md](EARNINGS_MOMENTUM.md)를 보세요.
+
 ## exe 받기
 1. GitHub 저장소의 **Actions** 탭에서 **Build CANSLIM exe**의 최신 실행을 엽니다.
-2. 하단 **Artifacts**에서 `CANSLIM_Screener-windows`를 내려받아 압축을 풉니다.
+2. 하단 **Artifacts**에서 `CANSLIM_Screener-windows` 또는 `EarningsMomentum_Screener-windows`를 내려받아 압축을 풉니다.
 3. `CANSLIM_Screener.exe`를 실행합니다. Windows SmartScreen 경고가 나오면 "추가 정보 → 실행"을 누릅니다.
 
 직접 빌드하려면 Windows에 Python 3.12를 설치한 뒤 `build_exe.bat`를 실행하세요.
