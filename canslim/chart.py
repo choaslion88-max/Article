@@ -98,7 +98,10 @@ def draw(fig: Figure, df: pd.DataFrame, info: dict, bench: pd.DataFrame | None =
     if info.get("stop"):
         ax.axhline(info["stop"], color="#c0392b", ls="--", lw=1, label=f"손절 {fmtp(info['stop'])} ({basis} {info.get('stop_label') or '-7%'})")
     if info.get("target"):
-        ax.axhline(info["target"], color="#8e44ad", ls=":", lw=1, label=f"1차 목표 {fmtp(info['target'])} (+20%)")
+        ax.axhline(info["target"], color="#8e44ad", ls=":", lw=1, label=f"1차 목표 {fmtp(info['target'])} ({info.get('target_label') or '+20%'})")
+    for price, color, style, label in info.get("lines") or []:      # 추가 가격선 (적정가치·약세 시나리오 등)
+        if price and c[-1] * 0.3 <= price <= c[-1] * 3:
+            ax.axhline(price, color=color, ls=style, lw=1.1, label=f"{label} {fmtp(price)}")
     if info.get("buy_price"):
         ax.axhline(info["buy_price"], color="#34495e", ls="-.", lw=1, label=f"내 매수가 {fmtp(info['buy_price'])}")
 
@@ -160,7 +163,7 @@ def open_window(master, df: pd.DataFrame, info: dict, bench: pd.DataFrame | None
     bar.pack(fill="x")
     for label, n in (("3개월", 63), ("6개월", 126), ("1년", 250), ("2년", 500)):
         tk.Button(bar, text=label, command=lambda n=n: (draw(fig, df, info, bench, n), canvas.draw())).pack(side="left")
-    tk.Label(bar, text="   회색 = 베이스 구간 · 노랑 = 핸들 · ★ = 피벗 산출 지점 · 초록 띠 = 매수 구간(피벗~+5%) · 빨간 점선 = 손절 · RS선 파란 점 = 52주 신고가").pack(side="left")
+    tk.Label(bar, text=info.get("legend_note") or "   회색 = 베이스 구간 · 노랑 = 핸들 · ★ = 피벗 산출 지점 · 초록 띠 = 매수 구간(피벗~+5%) · 빨간 점선 = 손절 · RS선 파란 점 = 52주 신고가").pack(side="left")
     draw(fig, df, info, bench, days)
     canvas.get_tk_widget().pack(fill="both", expand=True)
     NavigationToolbar2Tk(canvas, win).update()

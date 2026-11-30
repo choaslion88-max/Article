@@ -8,6 +8,9 @@ python -m PyInstaller --noconfirm --onefile --windowed --name CANSLIM_Screener ^
 python -m PyInstaller --noconfirm --onefile --windowed --name EarningsMomentum_Screener ^
   --collect-all yfinance --collect-all curl_cffi --collect-all FinanceDataReader ^
   --collect-data certifi --hidden-import matplotlib.backends.backend_tkagg em_app.py
+python -m PyInstaller --noconfirm --onefile --windowed --name EarningsInflection_Screener ^
+  --collect-all yfinance --collect-all curl_cffi --collect-all FinanceDataReader ^
+  --collect-data certifi --hidden-import matplotlib.backends.backend_tkagg ei_app.py
 echo.
-echo 완료: dist\CANSLIM_Screener.exe, dist\EarningsMomentum_Screener.exe
+echo 완료: dist\CANSLIM_Screener.exe, dist\EarningsMomentum_Screener.exe, dist\EarningsInflection_Screener.exe
 pause

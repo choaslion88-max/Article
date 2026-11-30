@@ -158,9 +158,12 @@
 ## 함께 들어 있는 프로그램: 실적 모멘텀 스크리너
 `EarningsMomentum_Screener.exe`는 애널리스트 EPS 전망치 상향(AAII 5% 상향 전략)과 실적 모멘텀 점수로 종목을 찾는 별도 프로그램입니다. 자세한 내용은 [EARNINGS_MOMENTUM.md](EARNINGS_MOMENTUM.md)를 보세요.
 
+## 함께 들어 있는 프로그램: 미래 실적 변곡점 스크리너
+`EarningsInflection_Screener.exe`는 앞으로 이익을 크게 바꿀 구체적 계기(신작 출시·양산·대형 수주·신약 승인·공장 가동 등)가 있는데 주가가 아직 덜 반영한 종목을 찾는 별도 프로그램입니다. 자세한 내용은 [EARNINGS_INFLECTION.md](EARNINGS_INFLECTION.md)를 보세요.
+
 ## exe 받기
 1. GitHub 저장소의 **Actions** 탭에서 **Build CANSLIM exe**의 최신 실행을 엽니다.
-2. 하단 **Artifacts**에서 `CANSLIM_Screener-windows` 또는 `EarningsMomentum_Screener-windows`를 내려받아 압축을 풉니다.
+2. 하단 **Artifacts**에서 `CANSLIM_Screener-windows`, `EarningsMomentum_Screener-windows`, `EarningsInflection_Screener-windows` 중 필요한 것을 내려받아 압축을 풉니다.
 3. `CANSLIM_Screener.exe`를 실행합니다. Windows SmartScreen 경고가 나오면 "추가 정보 → 실행"을 누릅니다.
 
 직접 빌드하려면 Windows에 Python 3.12를 설치한 뒤 `build_exe.bat`를 실행하세요.
