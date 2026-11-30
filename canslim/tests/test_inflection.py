@@ -1,0 +1,218 @@
+import datetime as dt
+
+import numpy as np
+import pandas as pd
+
+import catalyst as cat
+import inflection as ei
+
+TODAY = dt.date(2026, 5, 25)
+
+
+# ---------------------------------------------------------------- 시점 추출
+def test_months_ahead_dates_and_relative():
+    m = cat.months_ahead("launch on November 19, 2026", TODAY, TODAY)
+    assert 5.5 < m < 6.2
+    m = cat.months_ahead("driven by the November 19th launch of the game", TODAY, TODAY)   # 연도 없는 날짜
+    assert 5.5 < m < 6.2
+    assert 9 < cat.months_ahead("We expect FDA approval in the first half of 2027", TODAY, TODAY) < 11
+    assert 3 < cat.months_ahead("신공장 2027년 하반기 가동 예정", TODAY, TODAY) < 16
+    assert 14 < cat.months_ahead("3Q27 양산 개시", TODAY, TODAY) < 16
+    assert cat.months_ahead("The launch is ten days away", TODAY, TODAY) < 1
+    assert cat.months_ahead("no time words here", TODAY, TODAY) is None
+    # 회계연도: 3월 결산 회사의 FY2027 중간 = 2026년 9~10월
+    assert 3 < cat.months_ahead("in fiscal 2027", TODAY, TODAY, fy_end_month=3) < 6
+
+
+def test_timing_factor_prefers_1_to_12_months():
+    assert cat.timing_factor(6) == 1.0
+    assert cat.timing_factor(0.3) < 1.0          # 임박 → 선반영 가능성
+    assert cat.timing_factor(-5) < cat.timing_factor(18) < 1.0
+    assert cat.timing_factor(None) < 0.5
+
+
+# ---------------------------------------------------------------- 문장 분류·추출
+def test_classify_types():
+    assert cat.classify("HBM4 양산 개시로 신규 고객 확보")[0] == "양산·신규 고객"
+    assert cat.classify("FDA approval of our drug is expected")[0] == "신약 승인·상업화"
+    assert cat.classify("미국 코스트코 입점 확대")[0] == "해외 유통·입점"
+    assert cat.classify("단일판매ㆍ공급계약 체결")[0] == "수주·대형 계약"
+    assert cat.classify("the weather was nice today") is None
+
+
+def test_extract_filters_boilerplate_and_headers():
+    text = ("All forward-looking statements are qualified by these cautionary statements.\n"
+            "Label Product Platforms Release Date\n"
+            "We believe fiscal 2027 will set new records driven by the November 19th launch of our biggest game.\n")
+    ev, neg = cat.extract(text, source="공시", doc_date=TODAY, today=TODAY, fy_end_month=3)
+    assert len(ev) == 1 and "November 19th launch" in ev[0]["text"]
+    assert ev[0]["score"] > 0.9 and ev[0]["timing"].endswith("개월 뒤")
+
+
+def test_extract_release_table_row():
+    text = ("Take-Two's future lineup includes: Label Product Platforms Release Date\n"
+            "Rockstar Games Grand Theft Auto VI PS5, Xbox Series X|S November 19, 2026\n"
+            "Take-Two is providing its initial outlook for the fiscal year ending March 31, 2027\n")
+    ev, _ = cat.extract(text, source="공시", doc_date=TODAY, today=TODAY)
+    rows = [e["text"] for e in ev]
+    assert any("Grand Theft Auto VI" in t for t in rows)
+    assert not any("initial outlook" in t for t in rows)        # 가이던스 문장은 출시 일정으로 보지 않음
+
+
+def test_negative_signal_reduces_points():
+    ev, neg = cat.extract("기대를 모았던 대형 신작 출시가 2027년 상반기로 연기됐다.", source="리포트", doc_date=TODAY, today=TODAY)
+    assert neg and ev and ev[0]["score"] < 0.7
+    p_pos, *_ = cat.points([{"type": "신작·신제품 출시", "score": 1.0, "source": "공시", "timing": "6개월 뒤", "text": "x",
+                             "date": "2026-05-01"}])
+    p_neg, *_ = cat.points([{"type": "신작·신제품 출시", "score": 1.0, "source": "공시", "timing": "6개월 뒤", "text": "x",
+                             "date": "2026-05-01"}], neg)
+    assert p_pos == 20 and p_neg < p_pos
+
+
+def test_points_breadth_and_second_type():
+    ev = [{"type": "신작·신제품 출시", "score": 1.0, "source": "공시", "timing": "", "text": "a", "date": ""},
+          {"type": "가이던스·실적 변곡", "score": 0.5, "source": "리포트", "timing": "", "text": "b", "date": ""}]
+    p, summary, top, _ = cat.points(ev)
+    assert p == 20 + 3 + 4 and top[0]["type"] == "신작·신제품 출시"
+    assert cat.points([])[0] == 0
+
+
+def test_parse_dart_contract_and_facility():
+    t = ("한화오션/단일판매ㆍ공급계약체결 | 1. 판매ㆍ공급계약 구분 | 공사수주 | - 체결계약명 | VLCC 2척 | 2. 계약내역 | "
+         "계약금액(원) | 364,200,000,000 | 최근매출액(원) | 12,783,500,000,000 | 매출액대비(%) | 2.8 | "
+         "5. 계약기간 | 시작일 | 2026-11-18 | 종료일 | 2029-09-30 |")
+    c = cat.parse_contract(t)
+    assert c["name"] == "VLCC 2척" and c["amount"] == 364200000000 and c["pct"] == 2.8 and c["end"] == "2029-09-30"
+    f = cat.parse_facility("투자대상 | 용인 Fab 건설 | 투자금액(원) | 35,224,600,000,000 | 자기자본대비(%) | 29.19 | "
+                           "4. 투자기간 | 시작일 | 2026-08-07 | 종료일 | 2031-10-31 |")
+    assert f["target"] == "용인 Fab 건설" and f["pct"] == 29.19 and f["end"] == "2031-10-31"
+
+
+def test_manual_catalyst_and_parse_when():
+    assert cat.parse_when("2027-03", TODAY) == dt.date(2027, 3, 15)
+    assert cat.parse_when("2027Q2", TODAY).month == 5
+    assert cat.parse_when("2027 상반기", TODAY).year == 2027
+    items = [{"ticker": "TTWO", "event": "GTA6 출시", "when": "2026-11", "impact": "상"}]
+    ev = cat.manual_evidence("TTWO", items, TODAY)
+    assert ev[0]["score"] == 1.0 and ev[0]["source"] == "내 입력"
+    assert cat.manual_evidence("EA", items, TODAY) == []
+
+
+# ---------------------------------------------------------------- 정량 지표·점수
+def _row(**kw):
+    r = {"ticker": "X", "market": "US", "fy_end_ts": dt.datetime(2026, 3, 31).timestamp(), "fy1_analysts": 20,
+         "fy2_analysts": 20}
+    r.update(kw)
+    return r
+
+
+def test_ntm_blend_and_turnaround():
+    # 3월 결산, 오늘 2026-11-30 → 올해 회계연도 약 67% 경과
+    r = ei.add_metrics(_row(fy0_eps=-1.31, fy1_eps=2.91, fy2_eps=6.57, ttm_eps=-1.31), dt.date(2026, 11, 30))
+    assert abs(r["ntm_eps"] - (2.91 * (1 - 0.667) + 6.57 * 0.667)) < 0.05
+    assert r["turnaround"] and r["turn2"] and r["ntm_growth"] is None
+    pts, notes = ei.quant_points(r)
+    assert pts["미래이익"] == 25 and "흑자 전환" in notes[0]
+
+
+def test_change_handles_losses():
+    assert ei.change(-0.5, -1.0) == 0.5          # 적자 축소는 개선(+)
+    assert ei.change(1.2, 1.0) == 0.19999999999999996 or abs(ei.change(1.2, 1.0) - 0.2) < 1e-9
+    assert ei.change(1.0, 0) is None
+
+
+def test_user_example_A_beats_B_on_priced_in():
+    """사용자 예시: A(이익 +80%, 6개월 주가 +10%) vs B(이익 +40%, 주가 +70%) → A의 선반영 점수가 높아야"""
+    a = ei.add_metrics(_row(fy0_eps=1.0, fy1_eps=1.0, fy2_eps=1.8, ttm_eps=1.0, ret_6m=0.10,
+                            fy_end_ts=dt.datetime(2025, 12, 31).timestamp()), dt.date(2026, 12, 30))
+    b = ei.add_metrics(_row(fy0_eps=1.0, fy1_eps=1.0, fy2_eps=1.4, ttm_eps=1.0, ret_6m=0.70,
+                            fy_end_ts=dt.datetime(2025, 12, 31).timestamp()), dt.date(2026, 12, 30))
+    assert abs(a["ntm_growth"] - 0.8) < 0.01 and abs(b["ntm_growth"] - 0.4) < 0.01
+    assert a["gap"] > 0.5 and b["gap"] < 0
+    pa, pb = ei.quant_points(a)[0], ei.quant_points(b)[0]
+    assert pa["선반영"] > pb["선반영"]
+
+
+def test_valuation_peer_pe_and_low_pe_anomaly():
+    rows = []
+    for i, pe in enumerate([10, 12, 14, 16, 18]):
+        rows.append({"ticker": f"P{i}", "market": "KOSPI", "industry": "Semis", "sector": "Tech", "price": pe * 10.0, "fy2_eps": 10.0})
+    rows.append({"ticker": "LOW", "market": "KOSPI", "industry": "Semis", "sector": "Tech", "price": 20.0, "fy2_eps": 10.0})
+    ei.apply_valuation(rows)
+    low = rows[-1]
+    assert low["fair_pe_basis"].startswith("업종") and low["pe_anomaly"]
+    assert low["upside"] == ei.UPSIDE_CAP                 # 경기 정점 의심 → +100% 상한
+    mid = rows[2]
+    assert abs(mid["upside"]) < 0.2 and not mid["pe_anomaly"]
+
+
+def test_verdict_rules():
+    base = _row(fy1_eps=1.0, fy2_eps=2.0, gap=0.5, upside=0.3, investigated=True)
+    for k, v in {"pt_촉매": 20, "pt_미래이익": 20, "pt_선반영": 15, "score": 70}.items():
+        base[k] = v
+    assert ei.verdict(base)[0] == ei.BUY
+    assert ei.verdict({**base, "pt_선반영": 4})[0] == ei.PRICED
+    assert ei.verdict({**base, "pt_촉매": 5, "score": 55})[0] == ei.CHECK
+    assert ei.verdict({**base, "pt_미래이익": 5, "score": 55})[0] == ei.IDEA
+    assert ei.verdict({**base, "gap": None, "upside": None})[0] == ei.WATCH     # 주가 자료 없으면 판단 보류
+    assert ei.verdict(_row(fy1_eps=None, fy2_eps=None))[0] == ei.NODATA
+
+
+def test_run_scan_offline_two_stage():
+    """네트워크 없이: 가짜 가격·전망치·촉매로 2단계 흐름(정량 상위만 촉매 조사)과 정렬 확인"""
+    idx = pd.bdate_range("2025-06-01", "2026-11-27")
+    prices = {}
+    uni = []
+    data = {}
+    for i in range(8):
+        t = f"T{i}"
+        c = np.full(len(idx), 100.0)                     # 주가는 모두 같게 → 이익 증가율로만 순위
+        prices[t] = pd.DataFrame({"Open": c, "High": c, "Low": c, "Close": c, "Volume": 1e6}, index=idx)
+        uni.append({"ticker": t, "code": t, "name": t, "market": "US"})
+        data[t] = {"ticker": t, "fy0_eps": 1.0, "fy1_eps": 1.0 + 0.1 * i, "fy2_eps": 1.2 + 0.3 * i, "ttm_eps": 1.0,
+                   "fy2_eps_90d": 1.2, "fy1_eps_90d": 1.0, "industry": "X", "sector": "Y",
+                   "fy_end_ts": dt.datetime(2025, 12, 31).timestamp(), "fy1_analysts": 10, "fy2_analysts": 10}
+    called = []
+
+    def fake_collect(r, **kw):
+        called.append(r["ticker"])
+        return {"cat_points": 25.0, "cat_summary": "[신작·신제품 출시] 6개월 뒤 — test", "evidence": [], "negatives": [],
+                "cat_neg": "-"}
+    res, _ = ei.run_scan(uni, log=lambda m: None, prices=prices, fetch_fn=lambda items, progress=None: data,
+                         top_n=3, manual=[], collect_fn=fake_collect, today=dt.date(2026, 11, 30))
+    assert len(called) == 3 and set(called) == {"T7", "T6", "T5"}       # 정량 상위 3개만 조사
+    top = res.iloc[0]
+    assert top["investigated"] and top["pt_촉매"] == 25.0
+    assert (res["investigated"].iloc[:3]).all()
+
+
+def test_ai_analyze_parses_structured_output(monkeypatch):
+    """Claude 응답(JSON 스키마 출력)을 근거 목록으로 바꾸는지 — 가짜 클라이언트로 확인 (실제 호출 없음)"""
+    import json
+    import sys
+    import types
+    sent = {}
+    payload = {"catalysts": [{"type": "신작·신제품 출시", "event": "GTA6 출시", "expected_timing": "2026년 11월",
+                              "months_ahead": 6, "impact": "high", "confidence": "high",
+                              "evidence": "launch of Grand Theft Auto VI on November 19th", "source": "SEC 8-K"}],
+               "negatives": [], "summary": "6개월 뒤 초대형 신작 출시"}
+
+    class Resp:
+        stop_reason = "end_turn"
+        content = [types.SimpleNamespace(type="text", text=json.dumps(payload))]
+
+    class Client:
+        def __init__(self, api_key=None):
+            sent["key"] = api_key
+            self.beta = types.SimpleNamespace(messages=types.SimpleNamespace(create=self._create))
+            self.messages = types.SimpleNamespace(create=self._create)
+
+        def _create(self, **kw):
+            sent.update(kw)
+            return Resp()
+    monkeypatch.setitem(sys.modules, "anthropic", types.SimpleNamespace(Anthropic=Client))
+    ev, neg, summ = cat.ai_analyze({"name": "Take-Two", "ticker": "TTWO", "market": "US"},
+                                   [("SEC 8-K", "text")], [], api_key="k", today=TODAY)
+    assert sent["model"] == cat.AI_MODEL_DEFAULT and sent["output_config"]["format"]["type"] == "json_schema"
+    assert sent["fallbacks"] == "default"
+    assert ev[0]["score"] == 1.0 and ev[0]["source"] == "AI" and summ.startswith("6개월")

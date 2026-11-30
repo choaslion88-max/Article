@@ -172,6 +172,33 @@ def load_us(include_ndx: bool = True, log=print):
     return [{"ticker": t, "code": t, "name": n, "market": "US"} for t, n in syms.items()]
 
 
+def load_us_ext(mid: bool = True, small: bool = False, log=print):
+    """미장 중형주(S&P400)·소형주(S&P600) — 위키백과 구성종목 표. 실패하면 빈 목록."""
+    import io
+    import requests
+    import pandas as pd
+    out = []
+    for flag, page, label in ((mid, "List_of_S%26P_400_companies", "S&P400"),
+                              (small, "List_of_S%26P_600_companies", "S&P600")):
+        if not flag:
+            continue
+        try:
+            h = requests.get("https://en.wikipedia.org/wiki/" + page, headers={"User-Agent": "Mozilla/5.0"}, timeout=15).text
+            t = pd.read_html(io.StringIO(h))[0]
+            sym = "Symbol" if "Symbol" in t.columns else t.columns[0]
+            name = "Security" if "Security" in t.columns else t.columns[1]
+            n = 0
+            for _, r in t.iterrows():
+                s = _clean_us(r[sym])
+                if s and s != "NAN":
+                    out.append({"ticker": s, "code": s, "name": str(r[name]), "market": "US"})
+                    n += 1
+            log(f"[미장] {label} 목록 로드: {n}종목")
+        except Exception as e:  # noqa: BLE001
+            log(f"[미장] {label} 목록 로드 실패 ({e.__class__.__name__})")
+    return out
+
+
 BENCHMARKS = {
     "KOSPI": "^KS11",
     "KOSDAQ": "^KQ11",
