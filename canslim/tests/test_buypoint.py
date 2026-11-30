@@ -95,3 +95,14 @@ def test_final_decision_c_and_pivot_checks():
     # 정렬: 지금 매수 → 🔵 → 🟡
     assert buypoint.rank_of(buypoint.BUY_NOW, "매수 구간") < buypoint.rank_of(act, "매수 구간") \
         < buypoint.rank_of("🟡 약한 신호", "매수 구간")
+
+
+def test_missing_rs_or_ma_blocks_buy_signal():
+    r = buypoint.analyze(base_then([102, 102.5]))
+    up = {"buy_ok": True, "state": "상승 추세"}
+    full = {"price": 102, "ma50": 95, "ma200": 80, "rs": 90, "q_growth": 0.4}
+    assert buypoint.decide(r, up, full)[0] == buypoint.BUY_NOW
+    for k, bad in (("rs", None), ("rs", float("nan")), ("ma50", None), ("ma200", float("nan"))):
+        act, why = buypoint.decide(r, up, {**full, k: bad})
+        assert act == buypoint.NO_DATA and why == "", (k, act)
+    assert buypoint.rank_of(buypoint.NO_DATA, "매수 구간") > buypoint.rank_of("🟡 약한 신호", "매수 구간")

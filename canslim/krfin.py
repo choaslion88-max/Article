@@ -42,17 +42,27 @@ def _table(js):
     return rows, sorted(actual), sorted(cons)
 
 
-def _growth(new, old):
+def growth_note(new, old):
+    """전년 대비 증가율과 상태 라벨.
+    반환 (증가율 또는 None, 라벨 또는 None)
+      기준값 흑자       → (new/old - 1, None) — 새 값이 적자면 라벨 '적자전환'
+      기준값 적자/0, 새 값 흑자 → (None, '흑자전환')  ※ 증가율로 환산하지 않는다
+      기준값 적자/0, 새 값 적자 → (None, '적자지속')"""
     if new is None or old is None:
-        return None
-    if old <= 0:
-        return 1.0 if new > 0 else None   # 흑자전환 → +100% 로 간주
-    return new / old - 1
+        return None, None
+    if old > 0:
+        g = new / old - 1
+        return g, ("적자전환" if new <= 0 else None)
+    return None, ("흑자전환" if new > 0 else "적자지속")
+
+
+def _growth(new, old):
+    return growth_note(new, old)[0]
 
 
 def annual_growth(vals):
     """연간 EPS 성장률: 흑자인 해를 기준으로 가능한 가장 긴 기간(최대 3년) CAGR.
-    기준연도가 모두 적자면 흑자전환(+100%) 또는 None."""
+    흑자인 기준연도가 없으면 None (흑자전환은 annual_note 로 따로 표시)."""
     vals = [v for v in vals if v is not None]
     if len(vals) < 2:
         return None
@@ -61,7 +71,16 @@ def annual_growth(vals):
         old = vals[-1 - n]
         if old > 0 and new > 0:
             return (new / old) ** (1 / n) - 1
-    return _growth(new, vals[-2])
+    if vals[-2] > 0:                       # 직전 연도 흑자 → 적자전환 등 음(-)의 증가율
+        return new / vals[-2] - 1
+    return None
+
+
+def annual_note(vals):
+    vals = [v for v in vals if v is not None]
+    if len(vals) < 2:
+        return None
+    return growth_note(vals[-1], vals[-2])[1]
 
 
 def _series(rows, actual, *names):
@@ -74,20 +93,23 @@ def _series(rows, actual, *names):
 
 
 def fundamentals_kr(code: str):
-    res = {"q_growth": None, "q_growth_prev": None, "a_growth": None, "rev_growth": None,
+    """EPS 와 순이익을 엄격히 구분한다: C·A 는 EPS 만 사용하고, EPS 가 없으면 비워 둔다(순이익으로 대체하지 않음).
+    순이익 증가율은 ni_* 로 따로 담는다."""
+    res = {"q_growth": None, "q_eps_note": None, "q_growth_prev": None, "a_growth": None, "a_eps_note": None,
+           "ni_q_growth": None, "ni_q_note": None, "ni_a_growth": None, "rev_growth": None,
            "eps_est_growth": None, "inst": None, "flow_days": None, "flow_net": None,
            "target_price": None, "fin_src": "네이버"}
     # --- 분기: 최근 분기 EPS 전년동기 대비 (5개 분기 → 최신 vs 4분기 전)
     try:
         rows, act, cons = _table(_get(code, "finance/quarter"))
-        eps = _series(rows, act, "EPS", "지배주주순이익", "당기순이익")
+        eps = _series(rows, act, "EPS")
         if eps and len(eps) >= 5:
-            res["q_growth"] = _growth(eps[-1], eps[-5])
+            res["q_growth"], res["q_eps_note"] = growth_note(eps[-1], eps[-5])
         if eps and len(eps) >= 6:
             res["q_growth_prev"] = _growth(eps[-2], eps[-6])
-        elif eps and len(eps) >= 2 and eps[-2] is not None and eps[-1] is not None:
-            # 전년동기 비교 불가 시: 직전분기 대비 증가를 가속 판단 보조로 사용
-            res["q_qoq"] = _growth(eps[-1], eps[-2])
+        ni = _series(rows, act, "지배주주순이익", "당기순이익")
+        if ni and len(ni) >= 5:
+            res["ni_q_growth"], res["ni_q_note"] = growth_note(ni[-1], ni[-5])
         rev = _series(rows, act, "매출액")
         if rev and len(rev) >= 5:
             res["rev_growth"] = _growth(rev[-1], rev[-5])
@@ -96,13 +118,15 @@ def fundamentals_kr(code: str):
     # --- 연간: 최근 최대 3년 EPS CAGR + 올해 컨센서스 성장률
     try:
         rows, act, cons = _table(_get(code, "finance/annual"))
-        eps = _series(rows, act, "EPS", "지배주주순이익", "당기순이익")
+        eps = _series(rows, act, "EPS")
         if eps:
             vals = [v for v in eps if v is not None]
-            res["a_growth"] = annual_growth(vals)
-            if cons and "EPS" in rows and vals:
-                est = rows["EPS"].get(cons[0])
-                res["eps_est_growth"] = _growth(est, vals[-1])
+            res["a_growth"], res["a_eps_note"] = annual_growth(vals), annual_note(vals)
+            if cons and vals:
+                res["eps_est_growth"] = _growth(rows["EPS"].get(cons[0]), vals[-1])
+        ni = _series(rows, act, "지배주주순이익", "당기순이익")
+        if ni:
+            res["ni_a_growth"] = annual_growth([v for v in ni if v is not None])
     except Exception:  # noqa: BLE001
         pass
     # --- 수급: 외국인 보유율, 최근 일별 외국인+기관 순매수

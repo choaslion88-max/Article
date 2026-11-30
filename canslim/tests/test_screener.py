@@ -47,7 +47,7 @@ def test_scan():
 
 def test_growth():
     assert screener._growth(2, 1) == 1.0
-    assert screener._growth(1, -1) == 1.0
+    assert screener._growth(1, -1) is None          # 흑자전환은 증가율(+100%)로 환산하지 않음
     assert screener._growth(-1, 1) == -2.0
 
 if __name__ == "__main__":

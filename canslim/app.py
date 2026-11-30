@@ -34,7 +34,8 @@ BUY_COLS = [
     ("today_vol_ratio", "오늘 거래량(50일 평균 대비)", 175), ("need_vol", "돌파 필요 거래량", 120),
     ("entry_basis", "손절·목표 기준가", 140), ("stop", "손절가(-7%)", 95), ("target", "1차 목표(+20%)", 105),
     ("rs", "RS", 45), ("rs_line", "RS선(52주 신고가?)", 135), ("cs_score", "CAN SLIM 점수", 95),
-    ("score_detail", "점수 내역", 210), ("pivot_note", "피벗 근거", 600), ("source", "출처", 110),
+    ("score_detail", "점수 내역", 210), ("q_growth", "분기EPS%", 80), ("ni_q_growth", "분기순이익%(참고)", 120), ("data_time", "데이터 기준", 150), ("pivot_note", "피벗 근거", 600),
+    ("source", "출처", 110),
 ]
 WATCH_COLS = [
     ("market", "시장", 65), ("code", "코드", 80), ("name", "종목명", 150),
@@ -45,14 +46,15 @@ WATCH_COLS = [
     ("bo_vol", "돌파일 거래량(기준 1.4배↑)", 170), ("today_vol_ratio", "오늘 거래량(50일 평균 대비)", 175),
     ("entry_basis", "손절·목표 기준가", 140), ("stop", "손절가(-7%)", 95), ("target", "1차 목표(+20%)", 105),
     ("rs", "RS", 45), ("rs_line", "RS선(52주 신고가?)", 135), ("cs_score", "CAN SLIM 점수", 95),
-    ("score_detail", "점수 내역", 210), ("pivot_note", "피벗 근거", 600),
+    ("score_detail", "점수 내역", 210), ("q_growth", "분기EPS%", 80), ("ni_q_growth", "분기순이익%(참고)", 120), ("data_time", "데이터 기준", 150), ("pivot_note", "피벗 근거", 600),
 ]
 LEADER_COLS = [
     ("rank", "순위", 45), ("market", "시장", 65), ("code", "코드", 80), ("name", "종목명", 170),
     ("price", "현재가", 90), ("score", "CAN SLIM 점수", 95), ("score_detail", "점수 내역", 210),
     ("C", "C", 30), ("A", "A", 30), ("N", "N", 30), ("S", "S", 30), ("L", "L", 30),
     ("I", "I", 30), ("M", "M", 30),
-    ("q_growth", "분기EPS%", 80), ("a_growth", "연EPS%", 70), ("eps_est_growth", "EPS전망%", 75),
+    ("q_growth", "분기EPS%", 80), ("a_growth", "연EPS%", 70), ("ni_q_growth", "분기순이익%(참고)", 120),
+    ("fin_src", "실적 출처", 85), ("eps_est_growth", "EPS전망%", 75),
     ("rev_growth", "매출%", 65), ("rs", "RS", 45), ("rs_line", "RS선(52주 신고가?)", 135),
     ("from_high", "고점대비", 75), ("ud_ratio", "업/다운볼륨", 85),
     ("inst", "기관·외인%", 75), ("flow_days", "외인·기관 순매수일", 120), ("sector", "업종", 120),
@@ -61,20 +63,23 @@ LEADER_COLS = [
 TURN_COLS = [
     ("rank", "순위", 45), ("market", "시장", 65), ("code", "코드", 80), ("name", "종목명", 170),
     ("price", "현재가", 90), ("score", "전환 점수", 70), ("cs_score", "CAN SLIM 점수", 95),
-    ("rs", "RS", 45), ("rs_chg", "RS변화", 60), ("q_growth", "분기EPS%", 80),
+    ("rs", "RS", 45), ("rs_chg", "RS변화", 60), ("q_growth", "분기EPS%", 80), ("ni_q_growth", "분기순이익%(참고)", 120),
     ("from_high", "고점대비", 75), ("from_low", "저점대비", 75), ("vol_surge", "거래량배수", 80),
     ("action", "매수 판단", 200), ("signals", "발생 신호", 420),
 ]
 BT_SUM_COLS = [
-    ("조건", "조건", 330), ("신호 수", "신호 수", 65), ("승률", "승률", 65), ("평균 수익", "평균 수익", 75),
+    ("조건", "조건", 330), ("신호 수", "신호 수", 65), ("거래 수", "거래 수", 65), ("미체결", "미체결(갭)", 80),
+    ("승률", "승률", 65), ("평균 수익", "평균 수익", 75),
     ("중앙값", "중앙값", 65), ("익절 도달", "익절 도달", 75), ("손절", "손절", 65),
     ("평균 보유일", "평균 보유일", 80), ("같은기간 지수", "같은기간 지수", 95), ("초과수익", "초과수익(종목-지수)", 130),
 ]
 BT_TRADE_COLS = [
-    ("date", "진입일", 90), ("market", "시장", 65), ("code", "코드", 80), ("name", "종목명", 150),
-    ("entry", "진입가", 90), ("exit", "청산가", 90), ("ret", "수익률", 70), ("reason", "청산 사유", 80),
-    ("days", "보유일", 55), ("rs", "RS", 45), ("market_ok", "시장OK", 60), ("trend_ok", "상승추세", 70),
-    ("vol_ratio", "돌파 거래량", 85), ("bench_ret", "같은기간 지수", 95), ("exit_date", "청산일", 90),
+    ("date", "신호일", 90), ("entry_date", "진입일", 90), ("market", "시장", 65), ("code", "코드", 80),
+    ("name", "종목명", 150), ("pattern", "패턴", 110), ("pattern_valid", "패턴 유효", 70),
+    ("entry", "진입가", 90), ("exit", "청산가", 90), ("gross_ret", "수익률(비용 전)", 105),
+    ("ret", "수익률(비용 후)", 105), ("reason", "청산 사유", 80), ("days", "보유일", 55), ("rs", "RS", 45),
+    ("market_ok", "시장OK", 60), ("trend_ok", "상승추세", 70), ("vol_ratio", "돌파 거래량", 85),
+    ("bench_ret", "같은기간 지수", 95), ("exit_date", "청산일", 90),
 ]
 
 PCT0 = {"q_growth", "a_growth", "rev_growth", "eps_est_growth", "from_high", "from_low", "ext", "base_depth"}
@@ -109,6 +114,12 @@ def cell(key, row):
         return "≥ " + fmt_shares(v, mk)
     if key == "pnl":
         return "-" if _isnan(v) else f"{v * 100:+.1f}%"
+    if key in ("q_growth", "a_growth", "ni_q_growth"):
+        note = row.get({"q_growth": "q_eps_note", "a_growth": "a_eps_note", "ni_q_growth": "ni_q_note"}[key])
+        note = None if _isnan(note) else note
+        if _isnan(v):
+            return note or "-"                       # 흑자전환·적자지속은 증가율 대신 라벨로
+        return f"{v * 100:+.0f}%" + (f"({note})" if note else "")
     return fmt(key, v, mk)
 
 
@@ -123,7 +134,7 @@ def fmt(key, v, market=""):
         return f"{v * 100:+.0f}%"
     if key == "inst":
         return f"{v * 100:.0f}%"
-    if key in ("ret", "bench_ret"):
+    if key in ("ret", "bench_ret", "gross_ret"):
         return f"{v * 100:+.1f}%"
     if key in PRICE:
         return f"{v:,.0f}" if market != "US" else f"{v:,.2f}"
@@ -133,9 +144,9 @@ def fmt(key, v, market=""):
         return f"{v:.0f}"
     if key in ("rs", "rs_chg", "rank", "days"):
         return f"{int(v)}"
-    if key in ("market_ok", "trend_ok"):
+    if key in ("market_ok", "trend_ok", "pattern_valid"):
         return "O" if v else "X"
-    if key in ("date", "exit_date"):
+    if key in ("date", "exit_date", "entry_date"):
         return pd.Timestamp(v).strftime("%Y-%m-%d")
     return str(v)
 
@@ -149,7 +160,7 @@ def fmt_bt(key, v):
         return f"{v * 100:+.1f}%"
     if key == "평균 보유일":
         return f"{v:.0f}일"
-    if key == "신호 수":
+    if key in ("신호 수", "거래 수", "미체결"):
         return f"{int(v)}"
     return str(v)
 
@@ -225,7 +236,14 @@ class App(tk.Tk):
         ttk.Label(row2, text="분마다").pack(side="left")
         self.mon_label = ttk.Label(row2, text="", foreground="#7d3c98")
         self.mon_label.pack(side="left", padx=10)
-        ttk.Label(row2, text="⭐ 관심종목 추가 (코드/티커):").pack(side="left", padx=(30, 4))
+        ttk.Label(row2, text="팔로스루 저점 기준").pack(side="left", padx=(16, 4))
+        screener.RALLY_MODE = self.cfg.get("rally_mode", screener.RALLY_MODE)
+        self.var_rally = tk.StringVar(value=screener.RALLY_MODES[screener.RALLY_MODE])
+        cb = ttk.Combobox(row2, textvariable=self.var_rally, values=list(screener.RALLY_MODES.values()),
+                          width=24, state="readonly")
+        cb.pack(side="left")
+        cb.bind("<<ComboboxSelected>>", lambda e: self._set_rally_mode())
+        ttk.Label(row2, text="⭐ 관심종목 추가 (코드/티커):").pack(side="left", padx=(16, 4))
         self.var_add = tk.StringVar()
         ent = ttk.Entry(row2, textvariable=self.var_add, width=12)
         ent.pack(side="left")
@@ -285,11 +303,18 @@ class App(tk.Tk):
         self.var_bt = tk.StringVar(value=self.cfg["bt_period"])
         ttk.Combobox(bar, textvariable=self.var_bt, values=["3y", "5y", "10y"], width=5,
                      state="readonly").pack(side="left", padx=4)
+        ttk.Label(bar, text="  매수").pack(side="left")
+        self.var_bt_entry = tk.StringVar(value=self.cfg.get("bt_entry", "다음날 시가"))
+        ttk.Combobox(bar, textvariable=self.var_bt_entry, values=["다음날 시가", "돌파일 종가"], width=10,
+                     state="readonly").pack(side="left", padx=4)
+        self.var_bt_cost = tk.BooleanVar(value=self.cfg.get("bt_costs", True))
+        ttk.Checkbutton(bar, text="수수료·세금·슬리피지 반영", variable=self.var_bt_cost).pack(side="left", padx=4)
         self.btn_bt = ttk.Button(bar, text="▶ 백테스트 실행 (위에서 선택한 국장/미장 종목)", command=self.start_bt)
         self.btn_bt.pack(side="left", padx=8)
-        ttk.Label(bar, foreground="#666", text=(
-            "과거 피벗 돌파일 종가 매수 → -7% 손절 / +20% 익절 / 60일 보유.  "
-            "생존편향·실적조건 미반영·수수료 제외 → 실제보다 좋게 나올 수 있음")).pack(side="left")
+        ttk.Label(f, foreground="#666", padding=(6, 0), text=(
+            "조건마다 그 조건의 신호만으로 독립 매매 · 매수가 기준 -7% 손절 / +20% 익절 / 최대 60일.  "
+            "비용: 국장 수수료 0.015%×2 + 매도세 0.20% + 슬리피지 0.1%×2, 미장 수수료 0.07%×2 + 슬리피지 0.1%×2.  "
+            "생존편향·실적(C·A) 미반영 → 실제보다 좋게 나올 수 있음")).pack(fill="x")
         pw = ttk.PanedWindow(f, orient="vertical")
         pw.pack(fill="both", expand=True)
         self.tree_bts = self._make_tree(pw, BT_SUM_COLS, height=11)
@@ -319,6 +344,7 @@ class App(tk.Tk):
         tree.tag_configure("buy", background="#c8f7c5", font=(FONT[0], 10, "bold"))
         tree.tag_configure("weak", background="#eef7d9")
         tree.tag_configure("cand", background="#d6eaf8", font=(FONT[0], 10, "bold"))
+        tree.tag_configure("nodata", background="#eeeeee")
         tree.tag_configure("watch", background="#fff6bf")
         tree.tag_configure("sell", background="#f9d0cc", font=(FONT[0], 10, "bold"))
         tree.tag_configure("take", background="#e8daef", font=(FONT[0], 10, "bold"))
@@ -369,7 +395,7 @@ class App(tk.Tk):
             sell = str(row.get("sell_signal") or "")
             tag = ("sell" if sell.startswith(("🔴", "⚠")) else "take" if sell.startswith("💰")
                    else "buy" if act == buypoint.BUY_NOW else "cand" if act.startswith("🔵")
-                   else "weak" if act.startswith("🟡")
+                   else "weak" if act.startswith("🟡") else "nodata" if act.startswith("⚪")
                    else "watch" if act.startswith("👀") else ("us" if row.get("market") == "US" else "kr"))
             iid = str(row.get("ticker"))
             if tree.exists(iid):
@@ -437,7 +463,7 @@ class App(tk.Tk):
         mk = row.get("market")
         info = {"title": f"{row.get('name', t)} ({row.get('code', t)})"}
         if is_trade:
-            info.update(entry_date=row["date"], exit_date=row["exit_date"],
+            info.update(entry_date=row.get("entry_date", row["date"]), exit_date=row["exit_date"],
                         title=info["title"] + f" — 백테스트 {fmt('ret', row['ret'])} ({row['reason']})")
         else:
             info.update({k: row.get(k) for k in (
@@ -531,10 +557,11 @@ class App(tk.Tk):
     def _market_text(self, bench):
         parts = []
         for k, label in (("KOSPI", "코스피"), ("KOSDAQ", "코스닥"), ("US", "S&P500"), ("NASDAQ", "나스닥")):
-            md = screener.market_direction(bench.get(k))
+            md = screener.market_direction(bench.get(k), region=screener.region_of_index(k))
             mark = "🟢" if md["buy_ok"] else "🟡" if md["state"].startswith(("조정", "반등")) else "🔴"
             parts.append(f"{mark} {label}: {md['state']}")
-        return "시장 방향(M)  " + "  |  ".join(parts) + f"     [{session.market_status_text()}]"
+        return ("시장 방향(M)  " + "  |  ".join(parts)
+                + f"     [{session.market_status_text()} · 지수 {dt.datetime.now():%H:%M} 조회]")
 
     # ================================================================== 스캔
     def _opts(self):
@@ -568,7 +595,7 @@ class App(tk.Tk):
             bench = {k: bidx.get(v) for k, v in universe.BENCHMARKS.items()}
             self.bench = bench
             for k in ("KOSPI", "KOSDAQ", "US", "NASDAQ"):
-                log(f"  [M] {k}: {screener.market_direction(bench.get(k))['text']}")
+                log(f"  [M] {k}: {screener.market_direction(bench.get(k), region=screener.region_of_index(k))['text']}")
             self.q.put(("market", self._market_text(bench)))
 
             leaders, turns = [], []
@@ -726,10 +753,12 @@ class App(tk.Tk):
     def _monitor_worker(self, targets):
         try:
             tick = [r["ticker"] for r in targets]
+            fetched = dt.datetime.now()
             p = screener.download_prices(tick + list(universe.BENCHMARKS.values()), log=lambda m: None)
             old = self.bench or {}
             bench = {k: (p[v] if v in p else old.get(k)) for k, v in universe.BENCHMARKS.items()}
-            markets = {mk: screener.market_direction(bench.get(mk)) for mk in ("KOSPI", "KOSDAQ", "US")}
+            markets = {mk: screener.market_direction(bench.get(mk), region=screener.region_of_index(mk))
+                       for mk in ("KOSPI", "KOSDAQ", "US")}
             upd = {}
             for r in targets:
                 df = p.get(r["ticker"])
@@ -738,13 +767,20 @@ class App(tk.Tk):
                 self.prices[r["ticker"]] = df
                 tech = screener.technicals(df)
                 row = {**r, **tech}
-                if row.get("rs") is None:
-                    row["rs"] = screener.rs_from_ref(tech["rs_raw"], session.region_of(r["market"]))
+                # RS 등급: 최신 주가로 다시 계산 (비교 분포는 최근 스캔의 같은 시장 종목). 분포가 없으면 None → 매수 신호 보류
+                row["rs"] = screener.rs_from_ref(tech["rs_raw"], session.region_of(r["market"]))
                 b = bench.get(r["market"])
                 bp = buypoint.analyze(df, session.region_of(r["market"]), b["Close"] if b is not None else None)
                 row.update(bp)
                 m = markets.get(r["market"]) or {}
                 row["m_state"] = m.get("state", "-")
+                # CAN SLIM 점수 재계산 (실적은 스캔 때 값, 주가·RS·거래량·시장은 최신 값)
+                cs, flags = screener.score_leader(row, m.get("score", 0.5))
+                row.update(flags)
+                row["cs_score"] = cs
+                if str(row.get("source", "")) == "주도주" or "score" not in row:
+                    row["score"] = cs
+                row["data_time"] = session.data_stamp(session.region_of(r["market"]), df.index[-1], fetched)
                 row["action"], row["buy_reason"] = buypoint.decide(bp, m, row)
                 row["bp_rank"] = buypoint.rank_of(row["action"], bp.get("bp_status"))
                 if row.get("buy_price"):
@@ -775,7 +811,7 @@ class App(tk.Tk):
                 sig = str(u.get("sell_signal") or "")
                 if key == "watch" and sig[:1] in ("🔴", "💰", "⚠") and sig != str(r.get("sell_signal") or ""):
                     sells.append(u)
-                keep = {k: v for k, v in r.items() if k not in u or k in ("source", "score", "cs_score", "name")}
+                keep = {k: v for k, v in r.items() if k not in u or k in ("source", "name")}
                 rows[i] = {**u, **keep}
             new = pd.DataFrame(rows)
             if key == "buy":
@@ -878,17 +914,28 @@ class App(tk.Tk):
                 self.q.put(("log", f"관심종목 추가 오류: {e}"))
         threading.Thread(target=work, daemon=True).start()
 
+    def _set_rally_mode(self):
+        inv = {v: k for k, v in screener.RALLY_MODES.items()}
+        screener.RALLY_MODE = inv[self.var_rally.get()]
+        settings.save(self._collect_cfg())
+        self.log(f"팔로스루 저점 기준 변경: {self.var_rally.get()} — 다음 스캔·감시·백테스트부터 적용")
+        if self.bench:
+            self.mkt.configure(text=self._market_text(self.bench))
+
     # ================================================================== 시장 판정 근거
     def show_market(self):
         if not self.bench:
             messagebox.showinfo("알림", "먼저 스캔을 실행하세요.")
             return
-        parts = [screener.market_detail(screener.market_direction(self.bench.get(k)), lab)
+        parts = [screener.market_detail(screener.market_direction(self.bench.get(k), region=screener.region_of_index(k)), lab)
                  for k, lab in (("KOSPI", "코스피"), ("KOSDAQ", "코스닥"), ("US", "S&P500 (미장 종목 판정 기준)"),
                                 ("NASDAQ", "나스닥 (참고)"))]
         rule = ("\n\n[판정 규칙]\n"
                 " 🟢 상승 추세: 지수 > 50일선 > 200일선, 50일선 상승 중, 최근 25일 분배일 5일 이하\n"
                 " 🟢 상승 전환 확인: 고점 대비 7%↑ 하락 후 반등 시도 4일째 이후 지수 +1.25%↑ & 거래량 전날보다 증가(팔로스루 데이)\n"
+                " · 거래량 데이터가 없으면 팔로스루를 확정하지 않음, 장중(미완성 봉)에는 '후보'로만 표시\n"
+                " · 팔로스루 이후 분배일 5일 이상 누적 → 무효 / 기준 저점 이탈 → 반등 시도 실패, 다시 셈\n"
+                " · 기준 저점(상단에서 선택): 최저 종가 / 반등 직전 최저 장중저가 / 반등 1일째 장중저가\n"
                 " 🟡 조정·혼조: 200일선 위 / 🟡 반등 시도 n일째: 바닥 이후 첫 상승일부터 셈 / 🔴 하락 추세: 그 외\n"
                 " 분배일 = 지수가 0.2% 넘게 하락하면서 거래량이 전날보다 늘어난 날 (기관 매도 흔적)\n"
                 " 국장 종목은 소속 지수(코스피/코스닥), 미장 종목은 S&P500 기준으로 판정합니다.")
@@ -953,6 +1000,8 @@ class App(tk.Tk):
         if self._busy():
             return
         period = self.var_bt.get()
+        entry = "next_open" if self.var_bt_entry.get() == "다음날 시가" else "close"
+        costs = self.var_bt_cost.get()
 
         def work():
             log = lambda m: self.q.put(("log", m))  # noqa: E731
@@ -960,8 +1009,10 @@ class App(tk.Tk):
             try:
                 import backtest
                 uni = [u for _, g in self._universe(o, log) for u in g]
-                summ, trades, prices, bench = backtest.run(uni, period=period, log=log, progress=prog)
-                log(f"백테스트 완료: 신호 {len(trades)}건")
+                summ, trades, prices, bench = backtest.run(uni, period=period, log=log, progress=prog,
+                                                           entry=entry, costs=costs)
+                log(f"백테스트 완료: 전체 신호 매매 {len(trades)}건 (팔로스루 기준: "
+                    f"{screener.RALLY_MODES[screener.RALLY_MODE]})")
                 self.q.put(("bt_done", {"summary": summ, "trades": trades, "prices": prices, "bench": bench}))
             except Exception:  # noqa: BLE001
                 self.q.put(("error", traceback.format_exc()))
@@ -971,7 +1022,8 @@ class App(tk.Tk):
     def _collect_cfg(self):
         self.cfg.update(kr=self.var_kr.get(), us=self.var_us.get(), kr_n=self.var_kr_n.get(),
                         ndx=self.var_ndx.get(), top=self.var_top.get(), monitor_min=self.var_mon_min.get(),
-                        bt_period=self.var_bt.get())
+                        bt_period=self.var_bt.get(), bt_entry=self.var_bt_entry.get(),
+                        bt_costs=self.var_bt_cost.get(), rally_mode=screener.RALLY_MODE)
         return self.cfg
 
     def _on_close(self):
@@ -1017,6 +1069,7 @@ HELP = """[🎯 매수 시점 탭]
    🔵 기술적 매수 후보(C 미충족) = 최근 분기 EPS 전년동기 대비 +25% 미만 또는 실적 데이터 없음
    🔵 피벗 유효성 확인 필요 = 베이스 패턴 불명확 → '판단 사유'에 피벗 산정 근거 표시
    둘 다 해당하면 두 사유를 함께 표시
+ ⚪ 데이터 부족(RS·이동평균) = RS 등급·50일선·200일선 중 하나라도 없으면 매수 신호를 내지 않음
 
 [피벗(매수 기준가)은 차트 패턴에서 산출] — '패턴'·'피벗 근거' 칸, 차트의 ★ 표시
  컵앤핸들   : 컵(깊이 12%↑, 6주↑) 오른쪽이 좌측 고점 85%↑ 회복 후 1~5주·깊이 2~12% 손잡이 → 피벗 = 손잡이 고점
@@ -1024,6 +1077,10 @@ HELP = """[🎯 매수 시점 탭]
  평평한 베이스: 5주↑, 깊이 15% 이하 → 피벗 = 베이스 최고가
  컵(손잡이 없음): 7주↑, 깊이 12%↑, 오른쪽이 좌측 고점 85%↑ 회복 → 피벗 = 좌측 고점
  베이스(패턴 불명확): 위에 해당 없음 → 피벗 = 구간 최고가 (신뢰도 낮음)
+ 오닐 조건(모양과 별도로 확인): 베이스 전 상승 30%↑(평평한 베이스 20%↑), 컵·이중바닥 깊이 33% 이하,
+   손잡이는 50일선 위·베이스 위쪽 절반·깊이 12% 이하, 이중바닥 둘째 저점은 첫 저점을 밑돌거나 1% 이내
+   → 모양은 맞지만 조건 미달이면 '패턴(오닐 조건 미달: 사유)'로 표시하고 '🔵 피벗 유효성 확인 필요'
+   (V자 컵 판별, 손잡이 쐐기형 판별은 구현하지 않음. 손잡이 거래량 감소는 참고 표시만)
  · 고점 이후 10%↑ 조정 → 고점 95%까지 회복했다면 그 지점부터 새 베이스로 봄(최근 구조 우선)
  · 이미 돌파가 끝난 이중 바닥은 무시
 
@@ -1040,6 +1097,8 @@ HELP = """[🎯 매수 시점 탭]
  매수 시점 탭: ① 판단 단계(🟢 → 🟡 → 시장 대기 → 피벗 근접 → …) ② 같은 단계 안에서 CAN SLIM 점수 순
  점수 내역 예) C20 A8 N15 S6 L25 I5 M10 = 89
    C 분기 EPS 전년비 +25%↑ 20 / +15%↑ 10 · A 연간 EPS(최대 3년 CAGR) +25%↑ 15 / +10%↑ 8
+     (C·A는 EPS만 사용. EPS가 없으면 순이익으로 대신하지 않고 '-'. 흑자전환·적자지속은 증가율이 아니므로 X로 보고 라벨 표시.
+      순이익 증가율은 '분기순이익%(참고)' 칸에 따로)
    N 52주 고점 -5% 이내 15 / -10% 10 / -15% 5 · S 상승일/하락일 거래량 ≥1.2 6, ≥1.0 3, 거래량 급증 +4
    L RS 90↑ 25 / 80↑ 18 / 70↑ 10 · I 미장 기관 보유 20~90% 5 / 국장 외국인 보유 10%↑ 3 + 외인·기관 순매수 2
    M 상승 추세 10 / 팔로스루 8 / 조정 5 / 반등 시도 2 / 하락 0
@@ -1048,7 +1107,9 @@ HELP = """[🎯 매수 시점 탭]
  관심종목을 다시 확인 → 새 '🟢 지금 매수!'나 보유 종목 매도 신호가 생기면 소리와 함께 알림
 
 [📊 백테스트] 과거 신호를 같은 규칙으로 재현(돌파일 종가 매수, -7% 손절/+20% 익절/60일).
- 조건별·패턴별·연도별 승률과 지수 대비 초과수익. 생존편향·실적 미반영·수수료 제외 → 실제보다 좋게 나올 수 있음
+ 조건마다 그 조건의 신호만으로 독립 매매. 매수 방식(돌파일 종가 / 다음날 시가 — 시가가 피벗~+5%를 벗어나면 미체결)과
+ 수수료·세금·슬리피지 반영 여부를 고를 수 있음. 조건별·패턴별·연도별 승률과 지수 대비 초과수익.
+ 생존편향·실적(C·A) 미반영 → 실제보다 좋게 나올 수 있음
 
 ※ 이 프로그램은 '매수 추천기'가 아니라 CAN SLIM 규칙에 맞는 '매수 기회 탐지기'입니다.
   투자 참고용이며 투자 권유가 아닙니다. 데이터 지연·누락이 있을 수 있습니다."""

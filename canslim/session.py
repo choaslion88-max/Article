@@ -80,3 +80,14 @@ def market_status_text(now_utc: dt.datetime | None = None) -> str:
         f = elapsed_fraction(region, now_utc)
         parts.append(f"{label} {'장중 ' + format(f, '.0%') + ' 경과' if f is not None else '장 마감/휴장'}")
     return " · ".join(parts)
+
+
+def data_stamp(region: str, last_bar_date, fetched_at=None) -> str:
+    """데이터 기준 시각 표시: '11-30 장중 · 14:05 조회' / '11-27 종가 · 09:10 조회'"""
+    fetched_at = fetched_at or dt.datetime.now()
+    try:
+        d = last_bar_date.date() if hasattr(last_bar_date, "date") else last_bar_date
+        partial = intraday_factor(region, last_bar_date) is not None
+        return f"{d:%m-%d} {'장중' if partial else '종가'} · {fetched_at:%H:%M} 조회"
+    except Exception:  # noqa: BLE001
+        return f"{fetched_at:%H:%M} 조회"

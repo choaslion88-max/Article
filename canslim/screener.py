@@ -64,64 +64,150 @@ def download_prices(tickers, period="2y", chunk=80, progress=None, log=print):
 # ======================================================================
 # M : 시장 방향
 # ======================================================================
-FTD_GAIN = 0.0125   # 팔로스루 데이 최소 상승률
+FTD_GAIN = 0.0125        # 팔로스루 데이 최소 상승률
+DIST_DROP = 0.002        # 분배일: 0.2% 넘게 하락 + 거래량 전날보다 증가
+DIST_MAX_TREND = 5       # 최근 25일 분배일이 이보다 많으면(6일↑) 상승 추세 무효
+DIST_MAX_AFTER_FTD = 4   # 팔로스루 이후 분배일이 이보다 많으면(5일↑) 팔로스루 무효
+
+# 반등 시도가 '실패(저점 이탈)'했는지 판단하는 기준 저점
+#   close     : 최근 60일 최저 '종가' — 종가가 그 아래로 마감하면 이탈 (초기 버전 방식)
+#   bottom_low: 반등 직전 최저 '장중 저가' — 장중이라도 그 아래로 내려가면 이탈
+#   day1_low  : 반등 1일째의 '장중 저가' — 장중이라도 그 아래로 내려가면 이탈 (가장 엄격)
+RALLY_MODES = {"close": "최저 종가 기준", "bottom_low": "반등 직전 최저 장중저가 기준",
+               "day1_low": "반등 1일째 장중저가 기준"}
+RALLY_MODE = "close"
 
 
-def rally_status(df: pd.DataFrame):
+def _vol_valid(v, k):
+    """k일과 전날 거래량이 모두 있는가 (결측·0 이면 False)."""
+    return k >= 1 and np.isfinite(v[k]) and np.isfinite(v[k - 1]) and v[k] > 0 and v[k - 1] > 0
+
+
+def _is_dist(c, v, j):
+    return c[j] / c[j - 1] - 1 < -DIST_DROP and _vol_valid(v, j) and v[j] > v[j - 1]
+
+
+def _find_ftd(c, v, day1, last):
+    """day1 이후 4일째부터 last(확정된 마지막 봉)까지 팔로스루 탐색.
+    거래량이 없으면 가격 조건을 충족해도 확정하지 않는다. 반환 (팔로스루 날 또는 None, 거래량 누락으로 보류된 날 수)"""
+    blocked = 0
+    for k in range(day1 + 3, last + 1):
+        if c[k] / c[k - 1] - 1 >= FTD_GAIN:
+            if not _vol_valid(v, k):
+                blocked += 1
+                continue
+            if v[k] > v[k - 1]:
+                return k, blocked
+    return None, blocked
+
+
+def rally_status(df: pd.DataFrame, mode: str | None = None, partial_last: bool = False):
     """오닐식 바닥 반등 판정.
-    최근 60일 최저점(고점 대비 7% 이상 하락) 이후 첫 상승일 = 반등 시도 1일째.
+    고점 대비 7% 이상 하락한 뒤의 첫 상승 마감일 = 반등 시도 1일째.
     4일째 이후 지수가 +1.25% 이상 오르고 거래량이 전날보다 늘면 = 팔로스루 데이(상승 전환 확인).
-    반환: None | {"kind": "ftd"|"rally", "day": n, "ftd_ago": n}
+    - 기준 저점을 이탈하면 반등 시도(또는 팔로스루)는 실패하고 다시 센다 (mode 참고)
+    - 거래량 데이터가 없으면 팔로스루를 확정하지 않는다
+    - partial_last=True(오늘 봉이 장중 미완성)면 오늘은 팔로스루로 확정하지 않는다(후보로만 표시)
+    - 팔로스루 이후 분배일이 5일 이상 쌓이면 팔로스루 무효
+    반환: None | {"kind": "ftd"|"rally"|"failed", "day", "ftd_ago", "vol_blocked", "pending", "dist_after"}
     """
+    mode = mode or RALLY_MODE
     c = df["Close"].astype(float).values
-    v = df["Volume"].astype(float).fillna(0).values if "Volume" in df else np.zeros(len(c))
+    l = df["Low"].astype(float).values if "Low" in df else c
+    v = df["Volume"].astype(float).values if "Volume" in df else np.full(len(c), np.nan)
     t = len(c) - 1
-    w0 = max(0, t - 59)
-    lo = w0 + int(np.argmin(c[w0:]))
-    peak = c[max(0, lo - 120):lo + 1].max()
-    if c[lo] / peak - 1 > -0.07 or lo == t:
-        return None
-    day1 = next((j for j in range(lo + 1, t + 1) if c[j] > c[j - 1]), None)
+    last = t - 1 if partial_last else t
+    w0 = max(1, t - 59)
+
+    if mode == "day1_low":
+        day1 = None
+        for j in range(w0, t + 1):
+            if day1 is not None and l[j] < l[day1]:
+                day1 = None                    # 1일째 장중 저점 이탈 → 반등 시도 실패, 다시 셈
+                # (이탈한 날이 상승 마감했다면 아래에서 그날이 새 1일째가 된다)
+            if day1 is None:
+                peak = c[max(0, j - 120):j].max()
+                if c[j] > c[j - 1] and min(l[j - 1], l[j]) <= peak * 0.93:
+                    day1 = j
+    elif mode == "bottom_low":
+        lo = w0 + int(np.argmin(l[w0:]))
+        peak = c[max(0, lo - 120):lo + 1].max()
+        if l[lo] / peak - 1 > -0.07:
+            return None
+        # 최저 장중저가를 찍은 날이 상승 마감했다면 그날이 1일째
+        day1 = next((j for j in range(max(lo, 1), t + 1) if c[j] > c[j - 1]), None)
+    else:  # close
+        lo = w0 + int(np.argmin(c[w0:]))
+        peak = c[max(0, lo - 120):lo + 1].max()
+        if c[lo] / peak - 1 > -0.07 or lo == t:
+            return None
+        day1 = next((j for j in range(lo + 1, t + 1) if c[j] > c[j - 1]), None)
     if day1 is None:
         return None
-    has_vol = v[-30:].sum() > 0
-    for k in range(day1 + 3, t + 1):
-        if c[k] / c[k - 1] - 1 >= FTD_GAIN and (not has_vol or v[k] > v[k - 1]):
-            if t - k <= 30:
-                return {"kind": "ftd", "day": k - day1 + 1, "ftd_ago": t - k}
+
+    k, blocked = _find_ftd(c, v, day1, last)
+    pending = bool(partial_last and t - day1 >= 3 and c[t] / c[t - 1] - 1 >= FTD_GAIN)
+    if k is not None:
+        if t - k > 30:
             return None
-    return {"kind": "rally", "day": t - day1 + 1}
+        dist_after = sum(_is_dist(c, v, j) for j in range(k + 1, last + 1))
+        res = {"day": k - day1 + 1, "ftd_ago": t - k, "dist_after": dist_after, "vol_blocked": blocked}
+        if dist_after > DIST_MAX_AFTER_FTD:
+            return {"kind": "failed", **res}
+        return {"kind": "ftd", **res}
+    return {"kind": "rally", "day": t - day1 + 1, "vol_blocked": blocked, "pending": pending}
 
 
-def market_direction(df: pd.DataFrame | None):
+def region_of_index(key: str) -> str:
+    return "US" if key in ("US", "NASDAQ") else "KR"
+
+
+def market_direction(df: pd.DataFrame | None, mode: str | None = None, region: str | None = None):
+    """region 을 주면 오늘 봉이 장중 미완성인지 확인해, 오늘은 팔로스루·분배일 판정에서 뺀다."""
     if df is None or len(df) < 200:
         return {"state": "알수없음", "score": 0.5, "text": "데이터 없음", "buy_ok": False}
+    partial = False
+    if region:
+        import session
+        partial = session.intraday_factor(region, df.index[-1]) is not None
     c = df["Close"]
     ma50, ma200 = c.rolling(50).mean(), c.rolling(200).mean()
     last, m50, m200 = c.iloc[-1], ma50.iloc[-1], ma200.iloc[-1]
     m50_up = m50 > ma50.iloc[-11]
-    # 최근 25거래일 '분배일' (거래량 증가 + 0.2% 이상 하락)
-    dist = 0
-    if "Volume" in df and df["Volume"].iloc[-30:].sum() > 0:
-        chg = c.pct_change()
-        vol_up = df["Volume"] > df["Volume"].shift(1)
-        dist = int(((chg < -0.002) & vol_up).iloc[-25:].sum())
-    if last > m50 > m200 and m50_up and dist < 6:
+    # 최근 25거래일(확정된 봉) '분배일' — 거래량 데이터가 없으면 계산 불가(None)
+    cv = c.astype(float).values
+    vv = df["Volume"].astype(float).values if "Volume" in df else np.full(len(cv), np.nan)
+    end = len(cv) - 1 - (1 if partial else 0)
+    days = range(max(1, end - 24), end + 1)
+    if sum(_vol_valid(vv, j) for j in days) < 20:
+        dist = None
+    else:
+        dist = int(sum(_is_dist(cv, vv, j) for j in days))
+    rs = rally_status(df, mode, partial_last=partial)
+    if last > m50 > m200 and m50_up and (dist is None or dist <= DIST_MAX_TREND):
         state, score, ok = "상승 추세", 1.0, True
     else:
-        rs = rally_status(df)
         if rs and rs["kind"] == "ftd":
             ago = "오늘" if rs["ftd_ago"] == 0 else f"{rs['ftd_ago']}일 전"
             state, score, ok = f"상승 전환 확인(팔로스루 {ago})", 0.8, True
+        elif rs and rs["kind"] == "failed":
+            state, score, ok = f"팔로스루 무효(이후 분배일 {rs['dist_after']}일)", 0.2, False
         elif last > m200:
             state, score, ok = "조정/혼조", 0.5, False
         elif rs and rs["kind"] == "rally":
             state, score, ok = f"반등 시도 {rs['day']}일째", 0.2, False
+            if rs.get("pending"):
+                state += " · 오늘 팔로스루 후보(장 마감 후 확정)"
+            elif rs.get("vol_blocked"):
+                state += " · 거래량 데이터 없음(팔로스루 확정 불가)"
         else:
             state, score, ok = "하락 추세", 0.0, False
-    text = f"{state} | 지수 {last:,.2f}, 50일선 대비 {last / m50 - 1:+.1%}, 200일선 대비 {last / m200 - 1:+.1%}, 분배일 {dist}"
+    dtxt = "미확인(거래량 없음)" if dist is None else str(dist)
+    text = (f"{state} | 지수 {last:,.2f}, 50일선 대비 {last / m50 - 1:+.1%}, 200일선 대비 {last / m200 - 1:+.1%}, "
+            f"분배일 {dtxt}" + (" · 오늘 장중(미완성 봉)" if partial else ""))
     return {"state": state, "score": score, "text": text, "buy_ok": ok, "last": last, "ma50": m50, "ma200": m200,
-            "m50_up": bool(m50_up), "dist": dist, "rally": rally_status(df), "date": df.index[-1]}
+            "m50_up": bool(m50_up), "dist": dist, "rally": rs, "date": df.index[-1], "partial": partial,
+            "mode": mode or RALLY_MODE}
 
 
 def market_detail(md: dict, label: str) -> str:
@@ -132,13 +218,23 @@ def market_detail(md: dict, label: str) -> str:
     L = [f"[{label}]  {md['state']}   ({pd.Timestamp(md['date']):%Y-%m-%d} 기준)",
          f"  지수 {md['last']:,.2f}  |  50일선 {md['ma50']:,.2f} ({md['last'] / md['ma50'] - 1:+.1%})  |  200일선 {md['ma200']:,.2f} ({md['last'] / md['ma200'] - 1:+.1%})",
          f"  {ck(md['last'] > md['ma50'])} 지수 > 50일선   {ck(md['ma50'] > md['ma200'])} 50일선 > 200일선   "
-         f"{ck(md['m50_up'])} 50일선 상승 중   {ck(md['dist'] < 6)} 최근 25일 분배일 {md['dist']}일 (5일 이하)"]
+         f"{ck(md['m50_up'])} 50일선 상승 중   "
+         + ("? 분배일 미확인(거래량 데이터 없음)" if md['dist'] is None
+            else f"{ck(md['dist'] <= DIST_MAX_TREND)} 최근 25일 분배일 {md['dist']}일 (5일 이하)")]
+    L.append(f"  반등 기준 저점: {RALLY_MODES.get(md.get('mode'), md.get('mode'))}"
+             + ("   · 오늘 봉은 장중 미완성 → 오늘은 팔로스루 확정 안 함" if md.get("partial") else ""))
     r = md.get("rally")
     if r and r["kind"] == "ftd":
         L.append(f"  ✔ 바닥 반등 {r['day']}일째에 팔로스루 데이 발생 ({'오늘' if r['ftd_ago'] == 0 else str(r['ftd_ago']) + '일 전'})"
-                 " — 지수 +1.25%↑ & 거래량 전날보다 증가")
+                 f" — 지수 +1.25%↑ & 거래량 전날보다 증가 · 이후 분배일 {r['dist_after']}일 (5일 이상이면 무효)")
+    elif r and r["kind"] == "failed":
+        L.append(f"  ✘ 팔로스루({r['ftd_ago']}일 전) 이후 분배일 {r['dist_after']}일 누적 → 팔로스루 무효")
     elif r and r["kind"] == "rally":
         L.append(f"  … 바닥 반등 시도 {r['day']}일째 — 4일째 이후 지수 +1.25%↑ & 거래량 증가(팔로스루)가 나와야 상승 전환 확인")
+        if r.get("vol_blocked"):
+            L.append(f"  ! 가격 조건은 충족했지만 거래량 데이터가 없어 확정하지 않은 날 {r['vol_blocked']}일")
+        if r.get("pending"):
+            L.append("  ! 오늘이 팔로스루 후보 — 장 마감 후 거래량 확인 필요")
     else:
         L.append("  ✘ 최근 60일 안에 의미 있는 바닥 반등 없음")
     L.append("  → 신규 매수 " + ("허용 (🟢)" if md["buy_ok"] else "보류 — '🟢 지금 매수!'가 뜨지 않음"))
@@ -223,17 +319,16 @@ def add_rs_rating(rows: list[dict]):
 # 재무 (C, A, I)
 # ======================================================================
 def _growth(new, old):
+    import krfin
     if _nan(new) or _nan(old):
         return None
-    if old <= 0:
-        return 1.0 if new > 0 else None  # 흑자전환 → +100% 로 간주
-    return new / old - 1
+    return krfin.growth_note(float(new), float(old))[0]
 
 
-def _eps_row(stmt: pd.DataFrame | None):
+def _stmt_row(stmt: pd.DataFrame | None, keys):
     if stmt is None or stmt.empty:
         return None
-    for key in ("Diluted EPS", "Basic EPS", "Net Income", "Net Income Common Stockholders"):
+    for key in keys:
         if key in stmt.index:
             s = pd.to_numeric(stmt.loc[key], errors="coerce").dropna()
             if len(s):
@@ -241,34 +336,47 @@ def _eps_row(stmt: pd.DataFrame | None):
     return None
 
 
+EPS_KEYS = ("Diluted EPS", "Basic EPS")                          # C·A 는 EPS 만
+NI_KEYS = ("Net Income Common Stockholders", "Net Income")       # 순이익은 별도 칸
+
+
 def _fundamentals_yahoo(ticker: str):
+    import krfin
     import yfinance as yf
     tk = yf.Ticker(ticker)
-    res = {"q_growth": None, "q_growth_prev": None, "a_growth": None, "rev_growth": None,
+    res = {"q_growth": None, "q_eps_note": None, "q_growth_prev": None, "a_growth": None, "a_eps_note": None,
+           "ni_q_growth": None, "ni_q_note": None, "ni_a_growth": None, "rev_growth": None,
            "eps_est_growth": None, "inst": None, "name": None, "sector": None,
            "target_price": None, "fin_src": "Yahoo"}
     try:
-        q = _eps_row(tk.quarterly_income_stmt)
+        qs = tk.quarterly_income_stmt
+        q = _stmt_row(qs, EPS_KEYS)
         if q is not None:
             if len(q) >= 5:
-                res["q_growth"] = _growth(q.iloc[-1], q.iloc[-5])
+                res["q_growth"], res["q_eps_note"] = krfin.growth_note(float(q.iloc[-1]), float(q.iloc[-5]))
             if len(q) >= 6:
                 res["q_growth_prev"] = _growth(q.iloc[-2], q.iloc[-6])
+        n = _stmt_row(qs, NI_KEYS)
+        if n is not None and len(n) >= 5:
+            res["ni_q_growth"], res["ni_q_note"] = krfin.growth_note(float(n.iloc[-1]), float(n.iloc[-5]))
     except Exception:  # noqa: BLE001
         pass
     try:
-        a = _eps_row(tk.income_stmt)
+        ys = tk.income_stmt
+        a = _stmt_row(ys, EPS_KEYS)
         if a is not None:
-            import krfin
-            res["a_growth"] = krfin.annual_growth([float(x) for x in a.values])
+            vals = [float(x) for x in a.values]
+            res["a_growth"], res["a_eps_note"] = krfin.annual_growth(vals), krfin.annual_note(vals)
+        n = _stmt_row(ys, NI_KEYS)
+        if n is not None:
+            res["ni_a_growth"] = krfin.annual_growth([float(x) for x in n.values])
     except Exception:  # noqa: BLE001
         pass
     try:
         info = tk.info or {}
-        if res["q_growth"] is None and info.get("earningsQuarterlyGrowth") is not None:
-            res["q_growth"] = float(info["earningsQuarterlyGrowth"])
-        if res["a_growth"] is None and info.get("earningsGrowth") is not None:
-            res["a_growth"] = float(info["earningsGrowth"])
+        # earningsQuarterlyGrowth 는 '순이익' 증가율 → EPS(C) 대신 쓰지 않고 순이익 칸만 보충
+        if res["ni_q_growth"] is None and info.get("earningsQuarterlyGrowth") is not None:
+            res["ni_q_growth"] = float(info["earningsQuarterlyGrowth"])
         if info.get("revenueGrowth") is not None:
             res["rev_growth"] = float(info["revenueGrowth"])
         if info.get("heldPercentInstitutions") is not None:
@@ -290,10 +398,12 @@ def fundamentals(ticker: str):
     if ticker.endswith((".KS", ".KQ")):
         import krfin
         res = krfin.fundamentals_kr(ticker[:6])
-        if res.get("q_growth") is None or res.get("a_growth") is None:
+        # 네이버에 EPS 가 없을 때만 Yahoo 의 'EPS' 로 보충 (순이익으로 대체하지 않음)
+        if (res.get("q_growth") is None and res.get("q_eps_note") is None) or \
+                (res.get("a_growth") is None and res.get("a_eps_note") is None):
             y = _fundamentals_yahoo(ticker)
             for k, v in y.items():
-                if res.get(k) is None and v is not None and k != "fin_src":
+                if res.get(k) is None and v is not None and k not in ("fin_src", "name"):
                     res[k] = v
                     res["fin_src"] = "네이버+Yahoo"
         return res
@@ -327,11 +437,15 @@ def score_leader(r: dict, m_score: float):
     pts, flags = {}, {}
     qg, ag = r.get("q_growth"), r.get("a_growth")
     # C (20)
+    # C·A 는 EPS 증가율만 사용 (순이익 대체 금지). 흑자전환·적자지속은 증가율이 아니므로 충족으로 보지 않음(X)
+    qn, an = r.get("q_eps_note"), r.get("a_eps_note")
+    qg = None if _nan(qg) else qg
+    ag = None if _nan(ag) else ag
     pts["C"] = 0 if qg is None else 20 if qg >= 0.25 else 10 if qg >= 0.15 else 0
-    flags["C"] = _flag(None if qg is None else qg >= 0.25)
+    flags["C"] = _flag(qg >= 0.25) if qg is not None else ("X" if qn in ("흑자전환", "적자지속") else _flag(None))
     # A (15)
     pts["A"] = 0 if ag is None else 15 if ag >= 0.25 else 8 if ag >= 0.10 else 0
-    flags["A"] = _flag(None if ag is None else ag >= 0.25)
+    flags["A"] = _flag(ag >= 0.25) if ag is not None else ("X" if an in ("흑자전환", "적자지속") else _flag(None))
     # N (15)
     fh = r["from_high"]
     pts["N"] = 15 if fh >= -0.05 else 10 if fh >= -0.10 else 5 if fh >= -0.15 else 0
@@ -380,8 +494,12 @@ def score_turnaround(r: dict, m_score: float):
     elif d_rs >= 8:
         s += 8; sig.append(f"RS 상승 +{d_rs}")
     qg, qp = r.get("q_growth"), r.get("q_growth_prev")
+    qg = None if _nan(qg) else qg
+    qp = None if _nan(qp) else qp
     if qg is not None and qg > 0 and (qp is None or qg > qp):
         s += 10; sig.append("EPS 가속" if qp is not None else "EPS 증가")
+    elif r.get("q_eps_note") == "흑자전환":
+        s += 10; sig.append("EPS 흑자전환")
     if r["ud_ratio"] >= 1.1:
         s += 5; sig.append("매집 거래량")
     if (r.get("flow_net") or 0) > 0:
@@ -433,7 +551,7 @@ def run_scan(universe: list[dict], bench: dict[str, pd.DataFrame], *, top_n=30,
                 RS_REF[grp] = np.sort(np.array([r["rs_raw"] for r in sub], dtype=float))
     log(f"  유동성 필터 통과: {len(rows)}종목")
 
-    markets = {mk: market_direction(bench.get(mk)) for mk in ("KOSPI", "KOSDAQ", "US")}
+    markets = {mk: market_direction(bench.get(mk), region=region_of_index(mk)) for mk in ("KOSPI", "KOSDAQ", "US")}
     m_scores = {mk: m["score"] for mk, m in markets.items()}
 
     # --- 1차(기술적) 후보 선별
@@ -478,6 +596,7 @@ def run_scan(universe: list[dict], bench: dict[str, pd.DataFrame], *, top_n=30,
 
     buypoint.annotate(leaders, prices, markets, bench)
     buypoint.annotate(turns, prices, markets, bench)
+    stamp_rows(leaders + turns, prices)
     ldf = pd.DataFrame(leaders)
     tdf = pd.DataFrame(turns)
     if not ldf.empty:
@@ -495,7 +614,7 @@ def evaluate(items: list[dict], bench: dict, *, prices: dict | None = None, with
     meta = {u["ticker"]: u for u in items}
     if prices is None:
         prices = download_prices(list(meta), log=log)
-    markets = {mk: market_direction(bench.get(mk)) for mk in ("KOSPI", "KOSDAQ", "US")}
+    markets = {mk: market_direction(bench.get(mk), region=region_of_index(mk)) for mk in ("KOSPI", "KOSDAQ", "US")}
     rows = []
     for t, u in meta.items():
         df = prices.get(t)
@@ -517,4 +636,16 @@ def evaluate(items: list[dict], bench: dict, *, prices: dict | None = None, with
         sc, flags = score_leader(r, markets.get(r["market"], {}).get("score", 0.5))
         r.update(score=sc, cs_score=sc, **flags)
     buypoint.annotate(ok, prices, markets, bench)
+    stamp_rows(ok, prices)
     return pd.DataFrame(rows), prices
+
+
+def stamp_rows(rows, prices, fetched_at=None):
+    """각 행에 데이터 기준 시각(마지막 일봉 날짜·장중 여부·조회 시각) 기록."""
+    import datetime as _dt
+    import session
+    fetched_at = fetched_at or _dt.datetime.now()
+    for r in rows:
+        df = prices.get(r["ticker"])
+        if df is not None and len(df):
+            r["data_time"] = session.data_stamp(session.region_of(r["market"]), df.index[-1], fetched_at)

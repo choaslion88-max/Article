@@ -88,3 +88,75 @@ def test_rank_order_and_score_detail():
            "rs": 92, "inst": 0.5, "market": "US"}
     sc, flags = screener.score_leader(row, 1.0)
     assert flags["score_detail"] == "C20 A8 N15 S6 L25 I5 M10 = 89" and sc == 89
+
+
+# ---------------- 오닐 원칙 대조 테스트 ----------------
+def cup(depth, n=60, top=100.0):
+    return list(top - top * depth * np.sin(np.linspace(0, np.pi, n)))
+
+
+def test_oneil_prior_uptrend_required():
+    flat_prior = [100.0] * 200                                   # 베이스 전 상승 없음
+    c_ = cup(0.25); c_[-1] = 98
+    hnd = seg(98, 92, 6)[1:] + seg(92, 95, 5)[1:]
+    h, l, c = hlc(flat_prior + c_ + hnd)
+    b = buypoint.find_base(h, l, len(c), c=c)
+    assert b["pattern"] == "컵앤핸들" and b["pattern_valid"] is False and "선행 상승" in b["invalid_reason"]
+    r = {"bp_status": "매수 구간", "pattern": b["pattern"], "pattern_valid": False,
+         "invalid_reason": b["invalid_reason"], "pivot_note": "컵앤핸들 ..."}
+    act, why = buypoint.decide(r, {"buy_ok": True, "state": "상승 추세"},
+                               {"price": 102, "ma50": 95, "ma200": 80, "rs": 90, "q_growth": 0.5})
+    assert act == "🔵 피벗 유효성 확인 필요" and "오닐 조건 미달" in why
+
+
+def test_oneil_cup_deeper_than_33pct_is_not_cup():
+    c_ = cup(0.40); c_[-1] = 97
+    hnd = seg(97, 90, 6)[1:] + seg(90, 93, 5)[1:]
+    h, l, c = hlc(prior() + c_ + hnd)
+    b = buypoint.find_base(h, l, len(c), c=c)
+    assert b["pattern_valid"] is False and "깊이" in b["invalid_reason"]
+
+
+def test_oneil_handle_must_be_upper_half_and_max_12pct():
+    c_ = cup(0.30); c_[-1] = 95                                  # 컵 100→70→95, 중간값 85
+    low_half = seg(95, 84.5, 6)[1:] + seg(84.5, 88, 5)[1:]       # 깊이 11%지만 컵 아래쪽 절반
+    h, l, c = hlc(prior() + c_ + low_half)
+    assert buypoint.find_base(h, l, len(c), c=c)["pattern"] != "컵앤핸들"
+    c2 = cup(0.30); c2[-1] = 98
+    too_deep = seg(98, 86, 6)[1:] + seg(86, 90, 5)[1:]           # 핸들 깊이 12.8% > 12%
+    h, l, c = hlc(prior() + c2 + too_deep)
+    assert buypoint.find_base(h, l, len(c), c=c)["pattern"] != "컵앤핸들"
+
+
+def test_oneil_cup_with_handle_needs_7_weeks():
+    c_ = cup(0.25, n=24); c_[-1] = 98                            # 컵 5주 + 핸들 1주 = 6주
+    hnd = seg(98, 93, 6)[1:]
+    h, l, c = hlc(prior() + c_ + hnd)
+    b = buypoint.find_base(h, l, len(c), c=c)
+    assert b is None or b["pattern"] != "컵앤핸들"
+
+
+def test_oneil_double_bottom_second_low_must_undercut():
+    no_undercut = seg(100, 80, 20)[1:] + seg(80, 90, 15)[1:] + seg(90, 82.5, 15)[1:] + seg(82.5, 88, 12)[1:]
+    h, l, c = hlc(prior() + no_undercut)                         # 둘째 저점이 3% 높음
+    assert buypoint.find_base(h, l, len(c), c=c)["pattern"] != "이중 바닥"
+
+
+def test_oneil_flat_base_limits():
+    wide = [90.5 + 8.5 * np.sin(i / 3) for i in range(40)]         # 82~99: 깊이 17% → 평평한 베이스 아님
+    h, l, c = hlc(prior() + wide)
+    assert buypoint.find_base(h, l, len(c), c=c)["pattern"] != "평평한 베이스"
+    short = [96 + 3 * np.sin(i / 3) for i in range(20)]           # 4주 → 베이스 아님
+    h, l, c = hlc(prior() + short)
+    assert buypoint.find_base(h, l, len(c), c=c) is None
+
+
+def test_handle_volume_dry_up_note():
+    c_ = cup(0.25); c_[-1] = 98
+    hnd = seg(98, 92, 6)[1:] + seg(92, 95, 5)[1:]
+    h, l, c = hlc(prior() + c_ + hnd)
+    v = np.full(len(c), 1e6); v[-10:] = 5e5                       # 손잡이 구간 거래량 감소
+    b = buypoint.find_base(h, l, len(c), c=c, v=v)
+    assert b["pattern"] == "컵앤핸들" and b["handle_vol_dry"] is True
+    idx = pd.bdate_range(end="2026-11-27", periods=len(c))
+    assert "핸들 거래량 감소 ✔" in buypoint.base_note(b, idx)
