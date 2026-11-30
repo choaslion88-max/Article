@@ -177,3 +177,56 @@ def test_rate_limited_empty_response_raises(monkeypatch):
     monkeypatch.setattr(em.time, "sleep", lambda s: None)
     r = em.fetch_one("DELL", "US")
     assert "요청 제한" in r["error"]                       # 조용히 '데이터 없음'으로 넘어가지 않음
+
+
+# ---------------- 매수 타점 ----------------
+def _frame(close, vol=None):
+    close = np.asarray(close, float)
+    idx = pd.bdate_range(end="2026-11-27", periods=len(close))
+    v = np.full(len(close), 1e6) if vol is None else np.asarray(vol, float)
+    return pd.DataFrame({"Close": close, "High": close * 1.005, "Low": close * 0.995, "Volume": v}, index=idx)
+
+
+def test_timing_pullback_buy_now():
+    c = list(np.linspace(50, 100, 260)) + list(np.linspace(100, 98, 8))    # 상승 추세 중 50일선 근처(0~5% 위)로 눌림
+    df = _frame(c)
+    t = em.timing(df, {"fy2_eps": 6.0, "fy2_eps_90d": 5.0})
+    ma50 = df["Close"].iloc[-50:].mean()
+    assert t["verdict"] == em.NOW_BUY and t["method"].startswith("눌림목형"), t
+    assert abs(t["zone_lo"] - ma50) < 1e-9 and abs(t["timing_stop"] - ma50 * 0.97) < 1e-9
+    x = em.exit_plan({**t, "price": float(df["Close"].iloc[-1])})
+    assert abs(x["target1"] - df["Close"].iloc[-1] * 1.2) < 1e-6 and x["stop"] == t["timing_stop"]
+
+
+def test_timing_overheated_and_spike_wait():
+    c = list(np.linspace(50, 100, 260)) + list(np.linspace(100, 122, 10))  # 10일 +22% 급등
+    t = em.timing(_frame(c), {})
+    assert t["verdict"] == em.WAIT and "단기 과열" in t["verdict_reason"]
+    c2 = list(np.linspace(50, 100, 265)) + [112, 113, 113.5]                 # 거래량 3배 갭상승 (실적 발표 추정)
+    v2 = np.full(len(c2), 1e6); v2[-3] = 3e6
+    t2 = em.timing(_frame(c2, v2), {})
+    assert t2["verdict"] == em.WAIT and "실적 발표(추정) 급등" in t2["verdict_reason"] and "+12%" in t2["spike_txt"]
+    c3 = list(np.linspace(50, 100, 265)) + [88, 89, 90]                       # 거래량 동반 급락
+    v3 = np.full(len(c3), 1e6); v3[-3] = 3e6
+    assert "급락" in em.timing(_frame(c3, v3), {})["verdict_reason"]
+
+
+def test_timing_downtrend_and_priced_in():
+    c = list(np.linspace(150, 90, 270))
+    t = em.timing(_frame(c), {})
+    assert t["verdict"] == em.WAIT and "추세 미달" in t["verdict_reason"]
+    c2 = list(np.linspace(50, 60, 200)) + list(np.linspace(60, 100, 60)) + list(np.linspace(100, 97, 8))
+    t2 = em.timing(_frame(c2), {"fy2_eps": 5.25, "fy2_eps_90d": 5.0})       # 주가 대폭 상승 vs 전망 +5%
+    assert t2["priced_in_txt"] == "선반영 큼" and "선반영 큼" in t2["cautions"]
+
+
+def test_timing_breakout_buy_now():
+    import sys as _s
+    _s.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__))))
+    from test_buypoint import base_then
+    df = base_then([102, 102.5])
+    df = pd.concat([_frame(np.linspace(30, 50, 40)).iloc[:, :4], df])
+    df.index = pd.bdate_range(end="2026-11-27", periods=len(df))
+    t = em.timing(df, {})
+    assert t["method"].startswith("돌파형(피벗"), t
+    assert t["verdict"] == em.NOW_BUY and abs(t["timing_stop"] - t["zone_lo"] * 0.97) < 1e-9

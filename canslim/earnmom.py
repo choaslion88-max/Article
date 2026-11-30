@@ -346,15 +346,132 @@ STOP_MIN, STOP_MAX = 0.05, 0.10  # ... 단 -5% ~ -10% 사이로 제한
 TARGET1 = 0.20                   # 1차 매도(익절) +20%
 
 
+# ======================================================================
+# 매수 타점 — '종목 추천'과 '즉시 매수'를 구분
+# ======================================================================
+OVERHEAT_10D = 0.15           # 최근 10거래일 +15% 이상 → 단기 과열
+OVERHEAT_MA20 = 0.10          # 20일선보다 +10% 이상 위 → 단기 과열
+SPIKE_RET, SPIKE_VOL, SPIKE_DAYS = 0.05, 2.0, 10   # 실적 발표 추정 반응: 하루 ±5%↑ & 거래량 2배↑ (최근 10거래일)
+PULLBACK_BAND = 0.05          # 눌림목 매수 구간: 50일선 ~ +5%
+STRUCT_BUF = 0.03             # 구조적 손절: 지지선(피벗·50일선) -3%
+MAX_LOSS = 0.10               # 손절폭 상한 (-10%)
+PRICED_IN_HIGH = 0.30         # 90일 주가 상승률 - 90일 전망 상향률 ≥ 30%p → 선반영 큼
+VOLATILE_ATR = 0.06           # 하루 평균 변동(ATR) 6%↑ → 변동성 큼
+NOW_BUY, WAIT = "🟢 즉시 매수 가능", "⏳ 대기"
+
+
+def timing(df: pd.DataFrame, r: dict, region="US", bench_close=None, market: dict | None = None, now_utc=None):
+    """매수 타점 판정. 반환 dict (verdict, verdict_reason, method, zone_lo/hi, entry/stop …)."""
+    import buypoint
+    out = {"verdict": WAIT}
+    if df is None or len(df) < 220:
+        out["verdict_reason"] = "가격 데이터 부족"
+        return out
+    c = df["Close"].astype(float)
+    v = df["Volume"].astype(float).fillna(0) if "Volume" in df else pd.Series(0.0, index=c.index)
+    price = float(c.iloc[-1])
+    ma20, ma50, ma200 = c.iloc[-20:].mean(), c.iloc[-50:].mean(), c.iloc[-200:].mean()
+    ma50_prev = c.iloc[-60:-10].mean()
+    trend_ok = bool(price > ma50 > ma200)
+    ret10 = price / c.iloc[-11] - 1
+    ext20 = price / ma20 - 1
+    overheated = bool(ret10 >= OVERHEAT_10D or ext20 >= OVERHEAT_MA20)
+    # 실적 발표(추정) 반응: 최근 10거래일 중 하루 ±5%↑ & 거래량 50일 평균 2배↑
+    vol50 = v.rolling(50).mean().shift(1)
+    chg = c.pct_change()
+    spikes = [i for i in range(len(c) - SPIKE_DAYS, len(c))
+              if abs(chg.iloc[i]) >= SPIKE_RET and vol50.iloc[i] > 0 and v.iloc[i] >= SPIKE_VOL * vol50.iloc[i]]
+    spike_up = spike_dn = None
+    for i in spikes:
+        txt = f"{c.index[i]:%m-%d} {chg.iloc[i]:+.0%} (거래량 {v.iloc[i] / vol50.iloc[i]:.1f}배)"
+        if chg.iloc[i] > 0:
+            spike_up = (len(c) - 1 - i, txt, float(c.iloc[i - 1]))
+        else:
+            spike_dn = (len(c) - 1 - i, txt)
+    out.update(trend_ok=trend_ok, ret10=ret10, ext20=ext20, ma50=ma50, ma200=ma200,
+               spike_txt=" / ".join(t for t in ((spike_up or (0, ""))[1], (spike_dn or (0, ""))[1]) if t) or "-")
+    # 선반영: 90일 주가 상승률 vs 90일 EPS 전망 상향률
+    p90 = c.asof(c.index[-1] - pd.Timedelta(days=90))
+    ret90 = price / p90 - 1 if not _missing(p90) and p90 > 0 else None
+    rev90 = revision(r.get("fy2_eps"), r.get("fy2_eps_90d"))
+    if rev90 is None:
+        rev90 = revision(r.get("fy1_eps"), r.get("fy1_eps_90d"))
+    pi = None if ret90 is None or rev90 is None else ret90 - rev90
+    out.update(ret90=ret90, rev90=rev90, priced_in=pi,
+               priced_in_txt="-" if pi is None else ("선반영 큼" if pi >= PRICED_IN_HIGH else
+                                                      "덜 반영" if pi <= -0.10 else "적정"))
+    # 매수 구간
+    bp = buypoint.analyze(df, region, bench_close, now_utc)
+    st = bp.get("bp_status")
+    zone = None
+    if st == "매수 구간":
+        piv = bp["pivot"]
+        zone = ("돌파형(피벗 돌파)", piv, piv * 1.05, piv * (1 - STRUCT_BUF), True,
+                f"{bp.get('pattern', '')} 피벗 {piv:,.2f} 거래량 동반 돌파 (+5% 이내)")
+    elif trend_ok and ma50 > ma50_prev and 0 <= price / ma50 - 1 <= PULLBACK_BAND:
+        zone = ("눌림목형(50일선)", ma50, ma50 * (1 + PULLBACK_BAND), ma50 * (1 - STRUCT_BUF), True,
+                f"상승 추세 중 50일선 {ma50:,.2f} 부근 (0~+5%)")
+    elif st in ("피벗 근접", "돌파(거래량 부족)", "피벗 위(돌파 미확인)", "베이스 형성 중") and bp.get("pivot"):
+        piv = bp["pivot"]
+        zone = ("돌파형(대기)", piv, piv * 1.05, piv * (1 - STRUCT_BUF), False,
+                f"피벗 {piv:,.2f} 거래량 동반 돌파 시 ({bp.get('pattern', '')})")
+    elif trend_ok:
+        zone = ("눌림목형(대기)", ma50, ma50 * (1 + PULLBACK_BAND), ma50 * (1 - STRUCT_BUF), False,
+                f"50일선 {ma50:,.2f} 부근으로 눌릴 때")
+    blockers, cautions = [], []
+    if not trend_ok:
+        blockers.append("추세 미달(주가>50일선>200일선 아님)")
+    if overheated:
+        blockers.append(f"단기 과열(10일 {ret10:+.0%}, 20일선 대비 {ext20:+.0%})")
+    if spike_up and (overheated or price >= spike_up[2] * 1.10):
+        blockers.append(f"실적 발표(추정) 급등 {spike_up[0]}일 후 — 1~2주 정리 대기")
+    if spike_dn:
+        blockers.append(f"거래량 동반 급락 {spike_dn[0]}일 전 — 안정 대기")
+    if zone is None:
+        blockers.append("유효한 매수 구간 없음 (추세 회복·새 베이스 대기)")
+    elif not zone[4]:
+        blockers.append("매수 구간 밖 — " + zone[5])
+    if pi is not None and pi >= PRICED_IN_HIGH:
+        cautions.append(f"선반영 큼(90일 주가 {ret90:+.0%} vs 전망 {rev90:+.0%})")
+    atr = r.get("atr_pct")
+    if not _missing(atr) and atr >= VOLATILE_ATR:
+        cautions.append(f"변동성 큼(하루 평균 {atr:.0%}) — 수량 축소")
+    peg = r.get("peg")
+    if not _missing(peg) and peg > 2:
+        cautions.append(f"PEG {peg:.1f} 고평가")
+    if market and not market.get("buy_ok", True):
+        cautions.append(f"시장 {market.get('state')}")
+    # 손절·목표 (매수 구간 기준)
+    if zone:
+        entry = price if zone[4] else zone[2]
+        stop = max(zone[3], entry * (1 - MAX_LOSS))
+        if zone[3] < entry * (1 - MAX_LOSS):
+            cautions.append("지지선이 멀어 손절 -10%로 제한")
+        out.update(method=zone[0], zone_lo=zone[1], zone_hi=zone[2], zone_note=zone[5],
+                   timing_entry=entry, timing_stop=stop)
+    else:
+        out.update(method="-", zone_note="-")
+    out["verdict"] = NOW_BUY if not blockers else WAIT
+    out["verdict_reason"] = " / ".join(blockers) if blockers else ("매수 구간 안 · 추세 OK · 과열 아님 — " + zone[5])
+    out["cautions"] = ", ".join(cautions) if cautions else "-"
+    return out
+
+
 def exit_plan(r: dict):
-    """현재가에 산다고 가정한 손절가·매도가와 보유 시 점검 신호."""
+    """손절가·매도가와 보유 시 점검 신호.
+    매수 타점(timing)이 계산돼 있으면 그 매수 구간 기준, 없으면 현재가 기준 변동성 손절."""
     price = r.get("price")
     if _missing(price) or price <= 0:
         return {}
-    atr = r.get("atr_pct")
-    sp = STOP_MAX if _missing(atr) else min(max(STOP_ATR_MULT * atr, STOP_MIN), STOP_MAX)
-    stop = price * (1 - sp)
-    t1 = price * (1 + TARGET1)
+    if not _missing(r.get("timing_entry")) and not _missing(r.get("timing_stop")):
+        entry, stop = r["timing_entry"], r["timing_stop"]
+        sp = 1 - stop / entry
+    else:
+        entry = price
+        atr = r.get("atr_pct")
+        sp = STOP_MAX if _missing(atr) else min(max(STOP_ATR_MULT * atr, STOP_MIN), STOP_MAX)
+        stop = price * (1 - sp)
+    t1 = entry * (1 + TARGET1)
     tm = r.get("target_mean")
     t_an = tm if not _missing(tm) and (r.get("target_n") or 0) >= 3 else None
     warn = []
@@ -370,16 +487,21 @@ def exit_plan(r: dict):
         warn.append("50일선 아래")
     if t_an is not None and t_an <= price:
         warn.append("애널리스트 목표가 도달")
-    return {"entry": price, "stop": stop, "stop_pct": -sp, "target1": t1, "target_analyst": t_an,
-            "upside_analyst": (t_an / price - 1) if t_an else None, "rr": TARGET1 / sp,
+    return {"entry": entry, "stop": stop, "stop_pct": -sp, "target1": t1, "target_analyst": t_an,
+            "upside_analyst": (t_an / price - 1) if t_an else None, "rr": TARGET1 / sp if sp > 0 else None,
             "sell_watch": ", ".join(warn) if warn else "이상 없음"}
 
 
 # ======================================================================
 # 스캔
 # ======================================================================
+def _bench_close(bench, market):
+    b = (bench or {}).get("US" if market == "US" else market)
+    return None if b is None else b["Close"]
+
+
 def run_scan(universe: list[dict], *, aaii: dict | None = None, trend: dict | None = None, log=print,
-             progress=None, prices=None, fetch_fn=None):
+             progress=None, prices=None, fetch_fn=None, bench: dict | None = None):
     """반환 (결과 DataFrame, prices dict)."""
     import screener
     fetch_fn = fetch_fn or fetch_all
@@ -413,6 +535,11 @@ def run_scan(universe: list[dict], *, aaii: dict | None = None, trend: dict | No
         sub = [r for r in rows if (r["market"] == "US") == (grp == "US") and not _missing(r.get("rs_raw"))]
         if sub:
             screener.add_rs_rating(sub)
+    markets = {}
+    for mk in ("KOSPI", "KOSDAQ", "US"):
+        b = (bench or {}).get(mk)
+        if b is not None:
+            markets[mk] = screener.market_direction(b, region=screener.region_of_index(mk))
     log(f"애널리스트 전망치·서프라이즈·재무 조회 중... ({len(meta)}종목)")
     data = fetch_fn(list(meta.values()), progress=(lambda a, b: progress("전망치", a, b)) if progress else None)
     out = []
@@ -425,6 +552,11 @@ def run_scan(universe: list[dict], *, aaii: dict | None = None, trend: dict | No
         total, pts, detail = score(r)
         r["score"], r["score_detail"] = total, detail
         r.update({f"pt_{k}": v for k, v in pts.items()})
+        try:
+            r.update(timing(prices.get(r["ticker"]), r, "US" if r["market"] == "US" else "KR",
+                            _bench_close(bench, r["market"]), markets.get(r["market"])))
+        except Exception as e:  # noqa: BLE001
+            r.update(verdict=WAIT, verdict_reason=f"타점 계산 오류: {e}"[:80])
         r.update(exit_plan(r))
         out.append(r)
     df = apply_rules(out, aaii, trend)

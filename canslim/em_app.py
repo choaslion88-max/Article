@@ -22,10 +22,21 @@ APP_TITLE = "실적 모멘텀 스크리너 (실적 전망치 상향 전략 · �
 IS_WIN = sys.platform.startswith("win")
 FONT = ("Malgun Gothic", 10) if IS_WIN else ("TkDefaultFont", 10)
 
+NOW_COLS = [
+    ("market", "시장", 65), ("code", "코드", 80), ("name", "종목명", 170), ("price", "현재가", 90),
+    ("src", "추천 근거", 150), ("score", "모멘텀 점수", 85), ("verdict", "매수 판단", 120), ("verdict_reason", "판단 사유", 330), ("method", "매수 방식", 120),
+    ("zone_txt", "매수 구간", 150), ("stop", "손절가", 90), ("stop_pct", "손절폭", 65), ("target1", "1차 매도가(+20%)", 115),
+    ("rr", "손익비", 60), ("cautions", "주의", 220), ("priced_in_txt", "선반영", 75), ("ret10", "10일 수익률", 85),
+    ("spike_txt", "실적발표 반응(추정)", 160), ("target_analyst", "애널리스트 목표가", 115), ("upside_analyst", "목표가 여력", 85),
+    ("sell_watch", "보유 시 점검", 200), ("fy1_rev30", "올해 전망 30일", 100),
+    ("fy2_rev30", "내년 전망 30일", 100), ("rs", "RS", 45), ("peg", "PEG(예상)", 75), ("sector", "업종", 140),
+]
 AAII_COLS = [
     ("market", "시장", 65), ("code", "코드", 80), ("name", "종목명", 170), ("price", "현재가", 90),
-    ("score", "모멘텀 점수", 85), ("stop", "손절가", 90), ("stop_pct", "손절폭", 65), ("target1", "1차 매도가(+20%)", 115),
-    ("target_analyst", "애널리스트 목표가", 115), ("upside_analyst", "목표가 여력", 85), ("rr", "손익비", 60),
+    ("score", "모멘텀 점수", 85), ("verdict", "매수 판단", 120), ("verdict_reason", "판단 사유", 330), ("method", "매수 방식", 120),
+    ("zone_txt", "매수 구간", 150), ("stop", "손절가", 90), ("stop_pct", "손절폭", 65), ("target1", "1차 매도가(+20%)", 115),
+    ("rr", "손익비", 60), ("cautions", "주의", 220), ("priced_in_txt", "선반영", 75), ("ret10", "10일 수익률", 85),
+    ("spike_txt", "실적발표 반응(추정)", 160), ("target_analyst", "애널리스트 목표가", 115), ("upside_analyst", "목표가 여력", 85),
     ("sell_watch", "보유 시 점검", 200), ("trend_txt", "주가 추세", 150), ("fy1_rev30", "올해 EPS 전망 30일 변화", 150),
     ("fy2_rev30", "내년 EPS 전망 30일 변화", 150),
     ("analysts_txt", "애널리스트(올해/내년)", 130), ("updown", "30일 상향/하향", 105),
@@ -35,8 +46,10 @@ AAII_COLS = [
 ]
 RANK_COLS = [
     ("rank", "순위", 45), ("market", "시장", 65), ("code", "코드", 80), ("name", "종목명", 170),
-    ("price", "현재가", 90), ("score", "모멘텀 점수", 85), ("stop", "손절가", 90), ("stop_pct", "손절폭", 65), ("target1", "1차 매도가(+20%)", 115),
-    ("target_analyst", "애널리스트 목표가", 115), ("upside_analyst", "목표가 여력", 85), ("rr", "손익비", 60),
+    ("price", "현재가", 90), ("score", "모멘텀 점수", 85), ("verdict", "매수 판단", 120), ("verdict_reason", "판단 사유", 330), ("method", "매수 방식", 120),
+    ("zone_txt", "매수 구간", 150), ("stop", "손절가", 90), ("stop_pct", "손절폭", 65), ("target1", "1차 매도가(+20%)", 115),
+    ("rr", "손익비", 60), ("cautions", "주의", 220), ("priced_in_txt", "선반영", 75), ("ret10", "10일 수익률", 85),
+    ("spike_txt", "실적발표 반응(추정)", 160), ("target_analyst", "애널리스트 목표가", 115), ("upside_analyst", "목표가 여력", 85),
     ("sell_watch", "보유 시 점검", 200), ("score_detail", "점수 내역", 330),
     ("aaii_txt", "AAII 5% 조건", 220), ("trend_txt", "주가 추세", 150), ("fy1_rev30", "올해 전망 30일", 100), ("fy2_rev30", "내년 전망 30일", 100),
     ("analysts_txt", "애널리스트(올해/내년)", 130), ("updown", "30일 상향/하향", 105),
@@ -66,7 +79,7 @@ TRK_DET_COLS = [
     ("같은기간 지수", "같은 기간 지수", 110), ("초과수익", "초과수익", 85), ("손절가", "손절가", 90),
     ("1차 매도가", "1차 매도가", 90), ("손절·매도 결과", "손절·매도 결과(선정 후 먼저 닿은 쪽)", 230),
 ]
-PCT = {"stop_pct", "upside_analyst", "fy1_rev30", "fy2_rev30", "surprise_last", "q_growth", "q_growth_prev", "from_high", "ret_1m",
+PCT = {"ret10", "stop_pct", "upside_analyst", "fy1_rev30", "fy2_rev30", "surprise_last", "q_growth", "q_growth_prev", "from_high", "ret_1m",
        "이후 평균 수익률", "유니버스 평균", "초과수익", "승률(유니버스 평균 초과)", "평균수익률", "같은기간지수",
        "평균초과수익", "지수초과비율", "수익률", "같은 기간 지수", "같은기간 지수"}
 
@@ -124,6 +137,13 @@ def enrich(df: pd.DataFrame):
     df["updown"] = [ud(r) for r in recs]
     df["aaii_txt"] = ["✅ 충족" if r.get("aaii_pass") else ("✘ " + str(r.get("aaii_fail") or "")) for r in recs]
     df["fcf_ok"] = [None if _nan(r.get("fcf")) else r.get("fcf") > 0 for r in recs]
+    def zone(r):
+        lo, hi = r.get("zone_lo"), r.get("zone_hi")
+        if _nan(lo) or _nan(hi):
+            return "-"
+        f = (lambda v: f"{v:,.0f}") if (r.get("market") != "US" and lo >= 1000) else (lambda v: f"{v:,.2f}")
+        return f"{f(lo)} ~ {f(hi)}"
+    df["zone_txt"] = [zone(r) for r in recs]
     df["trend_txt"] = ["- (조건 꺼짐)" if not r.get("trend_on") else ("✔ 충족" if r.get("trend_ok")
                        else "✘ " + str(r.get("trend_fail") or "")) for r in recs]
     if "code" not in df:
@@ -218,9 +238,15 @@ class App(tk.Tk):
 
         self.nb = ttk.Notebook(self)
         self.nb.pack(fill="both", expand=True, padx=8, pady=4)
+        self.t_now = self._tree(self.nb, NOW_COLS)
         self.t_aaii = self._tree(self.nb, AAII_COLS)
         self.t_rank = self._tree(self.nb, RANK_COLS)
         self.t_all = self._tree(self.nb, ALL_COLS)
+        self.nb.add(self.t_now.master, text="  🟢 즉시 매수 / ⏳ 대기  ")
+        ttk.Label(self.t_now.master, foreground="#555", padding=(4, 2), text=(
+            "추천 종목(AAII 충족 + 점수 상위) 중 지금 매수 구간인 종목만 🟢. 추세(주가>50일선>200일선)·단기 과열(10일 +15%·20일선 +10%)·"
+            "실적 발표(추정) 급등·급락·매수 구간(돌파형: 피벗~+5% / 눌림목형: 50일선~+5%)을 확인. 손절 = 지지선 -3%(최대 -10%)")).grid(
+            row=2, column=0, columnspan=2, sticky="w")
         self.nb.add(self.t_aaii.master, text="  ✅ AAII 5% 상향 (조건 충족)  ")
         self.nb.add(self.t_rank.master, text="  🏆 실적 모멘텀 점수 순위  ")
         self.nb.add(self.t_all.master, text="  🔍 전체 결과 (조건별 ✔/✘)  ")
@@ -277,7 +303,8 @@ class App(tk.Tk):
         for key, title, w in cols:
             tree.heading(key, text=title, command=lambda k=key, t=tree: self._sort(t, k, False))
             anchor = "w" if key in ("name", "score_detail", "aaii_txt", "aaii_fail", "그룹", "sector", "error",
-                                    "trend_txt", "sell_watch", "손절·매도 결과") else "center"
+                                    "trend_txt", "sell_watch", "손절·매도 결과", "verdict_reason", "cautions",
+                                    "zone_note", "spike_txt", "src") else "center"
             tree.column(key, width=w, minwidth=40, anchor=anchor, stretch=False)
         ys = ttk.Scrollbar(frame, orient="vertical", command=tree.yview)
         xs = ttk.Scrollbar(frame, orient="horizontal", command=tree.xview)
@@ -374,7 +401,9 @@ class App(tk.Tk):
             title = (f"{r.get('name', t)} ({t}) — 모멘텀 {fmt('score', r)}점 · 올해 전망 {fmt('fy1_rev30', r)}"
                      f" · 내년 전망 {fmt('fy2_rev30', r)} (30일)")
             sp = r.get("stop_pct")
-            info = {"title": title, "stop": r.get("stop"), "target": r.get("target1"), "entry_basis": "현재가",
+            info = {"title": title + f" — {r.get('verdict', '')} {r.get('method', '')}", "stop": r.get("stop"),
+                    "target": r.get("target1"), "pivot": r.get("zone_lo") if str(r.get("method", "")).startswith("돌파") else None,
+                    "entry_basis": "매수가",
                     "stop_label": None if _nan(sp) else f"{sp * 100:.0f}%"}
             chart.open_window(self, df, info, self.bench.get("US" if mk == "US" else mk))
         except Exception:  # noqa: BLE001
@@ -448,7 +477,7 @@ class App(tk.Tk):
             log(f"총 {len(uni)}종목 — 종목당 애널리스트 데이터를 조회하므로 몇 분 걸립니다.")
             bidx = screener.download_prices(list(universe.BENCHMARKS.values()), log=log)
             self.bench = {k: bidx.get(v) for k, v in universe.BENCHMARKS.items()}
-            res, prices = em.run_scan(uni, aaii=o["aaii"], trend=o["trend"], log=log, progress=prog)
+            res, prices = em.run_scan(uni, aaii=o["aaii"], trend=o["trend"], log=log, progress=prog, bench=self.bench)
             self.prices = prices
             val = em.validate(res, prices, self.bench)
             snap = em.save_snapshot(res)
@@ -476,6 +505,17 @@ class App(tk.Tk):
         df = enrich(res)
         passed = df[df["final_pass"]].sort_values("score", ascending=False) if not df.empty else df
         ranked = df[df["rank_ok"]].head(top) if not df.empty else df
+        rec = pd.DataFrame()
+        if not df.empty:
+            src = {}
+            for t in passed["ticker"]:
+                src[t] = "AAII 5% 상향"
+            for t in ranked["ticker"]:
+                src[t] = (src[t] + " + 점수 상위") if t in src else f"점수 상위 {top}"
+            rec = df[df["ticker"].isin(src)].assign(src=lambda d: d["ticker"].map(src))
+            rec = rec.assign(_v=(rec["verdict"] != em.NOW_BUY)).sort_values(["_v", "score"], ascending=[True, False])
+        self._fill(self.t_now, rec, tagfn=lambda r: "pass" if r.get("verdict") == em.NOW_BUY else
+                   ("us" if r.get("market") == "US" else "kr"))
         self._fill(self.t_aaii, passed)
         self._fill(self.t_rank, ranked, rank=True)
         self._fill(self.t_all, df)
@@ -487,7 +527,13 @@ class App(tk.Tk):
         self._idle(f"완료: AAII 충족 {n_aaii}" + (f" → 추세까지 {len(passed)}" if on else "")
                    + f" / 순위 대상 {int(df['rank_ok'].sum()) if not df.empty else 0}" + (f" / ⚠ 조회 실패 {nf}" if nf else ""))
         self.nb.select(0)
-        msg = (f"AAII 5% 상향 조건 충족: {n_aaii}종목" + (f" → 주가 추세 조건까지 충족: {len(passed)}종목" if on else ""))
+        now = rec[rec["verdict"] == em.NOW_BUY] if not rec.empty else rec
+        msg = (f"추천 종목 {len(rec)}개 (AAII 충족 + 점수 상위) 중 🟢 즉시 매수 가능: {len(now)}종목, ⏳ 대기: {len(rec) - len(now)}종목")
+        if len(now):
+            msg += "\n\n" + "\n".join(
+                f"🟢 [{r['market']}] {r['name']} ({r['code']})  {r.get('method')}  매수 구간 {r.get('zone_txt')}  "
+                f"손절 {fmt('stop', r)} ({fmt('stop_pct', r)})  1차 매도 {fmt('target1', r)}" for r in now.head(12).to_dict("records"))
+        msg += "\n\n" + (f"AAII 5% 상향 조건 충족: {n_aaii}종목" + (f" → 주가 추세 조건까지 충족: {len(passed)}종목" if on else ""))
         if len(passed):
             msg += "\n\n" + "\n".join(f"• [{r['market']}] {r['name']} ({r['code']})  점수 {r['score']:.0f}  "
                                        f"올해 {fmt('fy1_rev30', r)} / 내년 {fmt('fy2_rev30', r)}"
@@ -499,7 +545,7 @@ class App(tk.Tk):
                     f" ({fails}{' …' if nf > 10 else ''}). 몇 분 뒤 다시 스캔하면 대부분 해결됩니다.")
         if on:
             msg += "\n\n📈 주가 추세 조건이 켜져 있어 200일선 아래·RS 미달 종목은 목록에서 빠집니다 (상단 체크 해제 시 표시)."
-        msg += "\n\n※ 조건 충족 = 시장의 이익 기대가 빠르게 높아진 종목. 매수 시점·주가 추세는 별도로 확인하세요."
+        msg += "\n\n※ '추천 종목'은 이익 기대가 빠르게 높아진 종목, '🟢 즉시 매수'는 그중 지금이 매수 구간인 종목입니다."
         messagebox.showinfo("스캔 결과", msg)
 
     # ------------------------------------------------------------------ 추적
@@ -533,7 +579,7 @@ class App(tk.Tk):
         tg = lambda r: "pos" if (r.get("평균초과수익") or r.get("초과수익") or 0) > 0 else "neg"  # noqa: E731
         self._fill(self.t_trs, summ, tagfn=tg)
         self._fill(self.t_trd, det, tagfn=tg)
-        self.nb.select(4)
+        self.nb.select(5)
         self.log(f"추적 갱신: 선정 기록 {len(det)}건")
 
     # ------------------------------------------------------------------ 저장·종료
@@ -581,10 +627,22 @@ HELP = """[✅ AAII 5% 상향 — 미국개인투자자협회(AAII) '실적 전�
  전망치가 올라도 주가가 무너지고 있는 종목(시장이 그 기대를 믿지 않거나 다른 악재가 있는 경우)을 거르기 위한 옵션.
  '조건 다시 적용'으로 재조회 없이 켜고 끌 수 있음. 간이 검증 탭에 '그때 추세 조건까지 걸었다면'의 결과도 표시.
 
-[💰 손절가·매도가 추천] (현재가에 산다고 가정)
- 손절가 = 현재가 − 2×ATR(최근 14일 평균 하루 변동폭), 단 손절폭은 -5% ~ -10% 사이로 제한
-   (변동이 작은 종목은 -5%, 큰 종목도 최대 -10% — 오닐의 7~8% 손절 원칙을 변동성에 맞춰 조정)
- 1차 매도가 = 현재가 +20% (오닐식 익절: 20~25%에서 일부·전부 차익 실현)
+[🟢 즉시 매수 / ⏳ 대기 — '종목 추천'과 '지금 사도 되는 자리'를 구분]
+ 추천 종목 = AAII 5% 상향 충족 + 점수 상위. 그중 아래를 모두 만족해야 🟢 즉시 매수 가능
+  ① 추세: 주가 > 50일선 > 200일선
+  ② 단기 과열 아님: 최근 10거래일 +15% 미만, 20일선 대비 +10% 미만
+  ③ 실적 발표(추정) 급등 직후 아님: 최근 10일 안에 하루 +5%↑·거래량 2배↑ 급등 후 10% 넘게 오른 상태면 대기
+     (실적 발표일 데이터가 없어 '거래량 동반 큰 움직임'으로 추정), 거래량 동반 급락(-5%↑)이 있었으면 안정 대기
+  ④ 매수 구간 안: 돌파형 = 베이스 피벗을 거래량 동반 돌파 후 피벗~+5% (CAN SLIM 스크리너와 같은 피벗 판정)
+                   눌림목형 = 상승 추세 중 50일선 ~ +5% (50일선 상승 중)
+ 대기 종목은 '매수 구간' 칸에 앞으로 살 자리(피벗 돌파 시 / 50일선 눌림 시)를 표시
+ 주의(매수 판단을 막지는 않음): 선반영 큼(90일 주가 상승률이 전망 상향률보다 30%p↑), 변동성 큼(ATR 6%↑ → 수량 축소),
+   PEG 2 초과, 시장 약세, 지지선이 멀어 손절 -10%로 제한
+[💰 손절가·매도가] (매수 구간 기준)
+ 손절가 = 지지선(돌파형: 피벗, 눌림목형: 50일선) -3%, 단 매수가 대비 최대 -10%
+ 매수가 = 🟢는 현재가, ⏳는 매수 구간 상단(그 가격에 산다고 가정)
+ (타점 계산이 불가하면 예전 방식: 현재가 − 2×ATR, -5%~-10%)
+ 1차 매도가 = 매수가 +20% (오닐식 익절: 20~25%에서 일부·전부 차익 실현)
  애널리스트 목표가 = 평균 목표주가(의견 3개 이상일 때), '목표가 여력' = 현재가 대비 남은 상승 폭 (참고용)
  손익비 = 1차 매도 수익(20%) ÷ 손절폭
  보유 시 점검 — 이 전략의 매도 신호: '올해/내년 전망 7일 하향'(전망치가 꺾이기 시작), '30일 하향 n건',
