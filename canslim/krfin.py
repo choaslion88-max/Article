@@ -98,7 +98,7 @@ def fundamentals_kr(code: str):
     res = {"q_growth": None, "q_eps_note": None, "q_growth_prev": None, "a_growth": None, "a_eps_note": None,
            "ni_q_growth": None, "ni_q_note": None, "ni_a_growth": None, "rev_growth": None,
            "eps_est_growth": None, "inst": None, "flow_days": None, "flow_net": None,
-           "target_price": None, "fin_src": "네이버"}
+           "target_price": None, "per_hist": None, "eps_last_fy": None, "fin_src": "네이버"}
     # --- 분기: 최근 분기 EPS 전년동기 대비 (5개 분기 → 최신 vs 4분기 전)
     try:
         rows, act, cons = _table(_get(code, "finance/quarter"))
@@ -124,6 +124,11 @@ def fundamentals_kr(code: str):
             res["a_growth"], res["a_eps_note"] = annual_growth(vals), annual_note(vals)
             if cons and vals:
                 res["eps_est_growth"] = _growth(rows["EPS"].get(cons[0]), vals[-1])
+            res["eps_last_fy"] = vals[-1] if vals else None
+        # 과거 PER (실적 연도만, 연말 주가 ÷ 그해 EPS — 네이버 계산값). 적자·이상치는 밸류 계산 때 거른다
+        per = rows.get("PER") or rows.get("PER(배)")
+        if per:
+            res["per_hist"] = [per.get(k) for k in act if per.get(k) is not None] or None
         ni = _series(rows, act, "지배주주순이익", "당기순이익")
         if ni:
             res["ni_a_growth"] = annual_growth([v for v in ni if v is not None])

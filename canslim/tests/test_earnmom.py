@@ -1,4 +1,4 @@
-import os, sys
+import datetime as dt, os, sys
 import numpy as np, pandas as pd
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import earnmom as em
@@ -23,9 +23,9 @@ def test_aaii_pass_and_each_failure():
     assert em.aaii_check(base(fy2_down30=1), {"down_scope": "fy1"})[0]  # 올해만 보면 통과
     assert not em.aaii_check(base(fy1_analysts=4))[0]                  # 애널리스트 4명 → 탈락
     ok, c, fails = em.aaii_check(base(fy1_eps_30d=-1.0))                 # 30일 전 적자 전망 → 비율 산정 불가
-    assert not ok and any("데이터 없음" in f for f in fails)
+    assert not ok and any("흑자 전환 전망" in f for f in fails)          # '데이터 없음'과 구분된 사유
     ok, c, fails = em.aaii_check(base(fy1_down30=None, fy2_down30=None))
-    assert not ok and any("하향" in f and "데이터 없음" in f for f in fails)
+    assert not ok and any("하향" in f and "자료 없음" in f for f in fails)
 
 
 def test_score_full_and_components():
@@ -230,3 +230,215 @@ def test_timing_breakout_buy_now():
     t = em.timing(df, {})
     assert t["method"].startswith("돌파형(피벗"), t
     assert t["verdict"] == em.NOW_BUY and abs(t["timing_stop"] - t["zone_lo"] * 0.97) < 1e-9
+
+
+
+# ---------------- ③ 전망치 데이터 검증 ----------------
+def test_fy_rollover_mismatch_invalidates_revision():
+    # 9월 결산 기업: 올해(0y)가 2027-09 결산으로 바뀐 지 20일, 30일 전 값(5.05)이 작년 실적(5.0)에 더 가까움 → 지난 회계연도 값
+    r = base(fy1_end="2027-09-30", data_date="2026-10-20", fy1_eps=6.0, fy1_eps_30d=5.05, fy1_year_ago=5.0,
+             fy2_eps=7.0, fy2_eps_30d=6.0)
+    assert r["fy_roll"] == "확실" and r["fy1_rev30"] is None and r["fy2_rev30"] is None
+    assert not r["data_ok"] and "회계연도" in r["data_hard"]
+    ok, _, fails = em.aaii_check(r)
+    assert not ok and any("회계연도 전환" in f for f in fails)
+    assert em.score(r)[1]["전망상향"] <= 10                                  # 상향률 점수 없음
+
+
+def test_fy_rollover_same_year_kept():
+    # 전환 가능 구간(70일)이지만 30일 전 값이 지금 전망 쪽에 가까움(같은 회계연도) → 그대로 사용
+    r = base(fy1_end="2027-09-30", data_date="2026-12-09", fy1_eps=6.0, fy1_eps_30d=5.7, fy1_year_ago=4.0)
+    assert r["fy_roll"] == "가능" and abs(r["fy1_rev30"] - (6.0 / 5.7 - 1)) < 1e-12 and r["data_ok"]
+    # 전환 가능 구간인데 작년 실적이 없으면 값은 쓰되 '추가 검토'
+    r2 = base(fy1_end="2027-09-30", data_date="2026-12-09", fy1_year_ago=None)
+    assert r2["data_ok"] and "검증 불가" in r2["data_soft"]
+    # 6월 결산 기업이 9월 분기 실적까지 발표 → 연간 발표(전환)는 오래전 → '아님'
+    r5 = base(fy1_end="2027-06-30", mrq="2026-09-30", data_date="2026-11-15", fy1_eps_30d=5.0, fy1_year_ago=5.0)
+    assert r5["fy_roll"] == "아님" and r5["fy1_rev30"] is not None
+    # 12월 결산 기업의 11월 → 전환과 무관
+    r3 = base(fy1_end="2026-12-31", data_date="2026-11-30", fy1_year_ago=5.0)
+    assert r3["fy_roll"] == "아님" and r3["fy_check"] == "일치"
+    # 날짜 정보가 없으면 last_fye·mrq 로 판단: 방금 연간 실적을 발표(mrq == last_fye)했고 20일 지남
+    r4 = base(last_fye="2026-09-30", mrq="2026-09-30", data_date="2026-10-20", fy1_eps=6.0, fy1_eps_30d=5.0,
+              fy1_year_ago=5.0)
+    assert r4["fy_roll"] == "확실" and r4["fy1_rev30"] is None
+
+
+def test_loss_and_small_base():
+    r = base(fy1_eps=0.5, fy1_eps_30d=-0.2)
+    assert r["fy1_rev30"] is None and r["fy1_rev_note"].startswith("흑자 전환 전망")
+    r = base(fy1_eps=-0.5, fy1_eps_30d=-0.2)
+    assert r["fy1_rev30"] is None and r["fy1_rev_note"].startswith("적자 전망")
+    r = base(fy1_eps=0.40, fy1_eps_30d=0.30)                               # 주가 100 대비 0.3% → 기저 작음 (+33% 왜곡)
+    assert r["fy1_rev30"] is None and "기저 작음" in r["fy1_rev_note"] and not r["data_ok"]
+    r = base(fy1_eps=-0.1, fy1_eps_30d=2.0)                                # 흑자 → 적자 전환은 하향으로 계산(탈락)
+    assert r["fy1_rev30"] < 0 and r["fy1_rev_note"] == "적자 전환 전망"
+
+
+def test_zero_counts_vs_missing():
+    # 전망치가 +10% 움직였는데 상향·하향 0건 → 건수 자료 누락으로 보고 '하향 0건'을 인정하지 않음
+    r = base(fy1_up30=0, fy1_down30=0)
+    assert r["fy1_down30v"] is None and r["down30"] is None and "건수 자료 누락" in r["data_hard"]
+    ok, _, fails = em.aaii_check(r)
+    assert not ok and any("하향 건수 자료 없음" in f for f in fails)
+    assert em.score(r)[1]["전망상향"] == 20                                # 하향 0건(5)·상향 비율(5) 점수 없음
+    # 한쪽만 있으면 합계를 내지 않음 (예전: 있는 쪽만 더해 '0건' 점수)
+    r2 = base(fy2_down30=None)
+    assert r2["down30"] is None and em.score(r2)[1]["전망상향"] == 25
+    # 전망치가 거의 안 움직였으면 0/0 은 정상
+    r3 = base(fy1_eps=5.02, fy1_up30=0, fy1_down30=0)
+    assert r3["fy1_down30v"] == 0
+
+
+def test_up_revisers_must_exist():
+    # 올해만 하향 0건을 보는 설정에서, 내년 전망은 +10% 올랐는데 상향 0명·하향 2명 → 구성 변화로 오른 것
+    r = base(fy2_up30=0, fy2_down30=2)
+    ok, c, fails = em.aaii_check(r, {"down_scope": "fy1"})
+    assert not ok and c["상향 애널리스트 있음"] is False and any("상향 0명" in f for f in fails)
+
+
+def test_currency_mismatch_and_table_mismatch():
+    r = base(eps_ccy="TWD", price_ccy="USD")
+    assert r["fwd_pe_calc"] is None and r["pe_fwd"] is None and r["peg"] is None and "통화 다름" in r["data_soft"]
+    r2 = base(fy1_avg=5.9)                                                 # 추세 표 5.5 vs 컨센서스 표 5.9
+    assert "표 불일치" in r2["data_soft"] and r2["data_ok"]
+
+
+# ---------------- ④ 밸류에이션 ----------------
+def test_valuation_ntm_hist_and_sector():
+    r = base(fy1_end="2027-05-31", data_date="2026-11-30", per_hist=[20, 25, 30, 500, -3], eps_last_fy=4.0)
+    w = (pd.Timestamp("2027-05-31") - pd.Timestamp("2026-11-30")).days / 365
+    assert r["pe_fwd_basis"] == "12개월" and abs(r["pe_fwd"] - 100 / (w * 5.5 + (1 - w) * 6.6)) < 1e-9
+    assert r["pe_hist_med"] == 25 and r["pe_hist_n"] == 3 and abs(r["pe_trailing"] - 25) < 1e-9
+    assert abs(r["pe_vs_hist"] - r["pe_fwd"] / 25) < 1e-9
+    idx = pd.bdate_range("2021-01-01", "2026-11-30")
+    close = pd.Series(np.linspace(50, 150, len(idx)), index=idx)
+    pes = em.hist_pe_from_prices([("2022-12-31", 2.0), ("2023-12-31", -1.0), ("2024-12-31", 4.0)], close)
+    assert len(pes) == 2 and abs(pes[0] - close.asof(pd.Timestamp("2022-12-31")) / 2.0) < 1e-9
+    peers = [{"market": "US", "sector": "Energy", "pe_fwd": x} for x in (8, 10, 12, 14, 16)]
+    hot = {"market": "US", "sector": "Energy", "pe_fwd": 30.0, "pe_vs_hist": 1.0}
+    em.sector_pe(peers + [hot])
+    assert hot["pe_sector"] == 13 and abs(hot["pe_vs_sector"] - 30 / 13) < 1e-9 and "업종의 2.3배" in hot["val_flag"]
+    lone = {"market": "KR", "sector": "Energy", "pe_fwd": 30.0}
+    em.sector_pe([lone])
+    assert lone["pe_sector"] is None and lone["val_flag"] == ""            # 비교 종목 5개 미만
+
+
+# ---------------- ① 등급 ----------------
+def _g(**kw):
+    r = {"covered": True, "fetch_failed": False, "aaii_pass": True, "score": 90, "verdict": em.NOW_BUY,
+         "data_hard": "", "data_soft": "", "val_flag": ""}
+    r.update(kw)
+    return em.grade_of(r)[0]
+
+
+def test_grades():
+    assert _g() == "S" and _g(score=80) == "A" and _g(score=74) == "C"
+    assert _g(aaii_pass=False, score=82) == "B" and _g(aaii_pass=False, score=78) == "C"
+    assert _g(aaii_pass=False, score=60) == "-"                             # 후보 아님
+    assert em.grade_of({"covered": True, "aaii_pass": False, "score": 60, "verdict": em.NOW_BUY}, in_top=True)[0] == "C"
+    assert _g(verdict=em.WAIT) == "대기" and _g(aaii_pass=False, score=85, verdict=em.WAIT) == "대기"
+    assert _g(val_flag="선행 PER 업종의 2.5배") == "C" and _g(data_soft="회계연도 전환 가능(검증 불가)") == "C"
+    assert _g(aaii_pass=False, score=88, data_hard="올해: 기저 작음") == "C"
+    assert _g(covered=False) == "-" and _g(fetch_failed=True) == "-"
+    g, why = em.grade_of({"covered": True, "aaii_pass": True, "score": 90, "verdict": em.NOW_BUY, "val_flag": "x"})
+    assert g == "C" and "밸류 부담" in why
+
+
+def test_apply_rules_grades_and_top_n():
+    rows = []
+    for i, sc in enumerate((92, 81, 66, 55)):
+        r = {**base(ticker=f"T{i}", **({"fy1_eps": 5.1} if i else {})), "score": sc, "verdict": em.NOW_BUY}
+        rows.append(r)                                                      # T1~T3: 올해 +2% → AAII 미충족
+    df = em.apply_rules(rows, top_n=3).set_index("ticker")
+    assert df.loc["T0", "grade"] == "S" and df.loc["T1", "grade"] == "B"
+    assert df.loc["T2", "grade"] == "C" and df.loc["T3", "grade"] == "-"   # 점수 상위 3 안 → C, 밖 → 후보 아님
+
+
+# ---------------- ⑤ 업종 중복 ----------------
+def test_portfolio_overlap_industry_and_corr():
+    idx = pd.bdate_range(end="2026-11-30", periods=200)
+    rng = np.random.default_rng(1)
+    oil = rng.normal(0, 0.02, 200)
+    prices = {}
+    rows = []
+    for k, (t, ind, noise) in enumerate((("APA", "Oil & Gas E&P", 0.003), ("EOG", "Oil & Gas E&P", 0.003),
+                                          ("COP", "Oil & Gas E&P", 0.003), ("XOMX", "Oil & Gas Integrated", 0.003),
+                                          ("MSFT", "Software", None))):
+        r = (oil if noise else rng.normal(0, 0.02, 200)) + rng.normal(0, noise or 0.0001, 200)
+        prices[t] = pd.DataFrame({"Close": 100 * np.cumprod(1 + r)}, index=idx)
+        rows.append({"ticker": t, "name": t, "industry": ind, "sector": "Energy", "grade": "A", "score": 90 - k})
+    df, warns = em.portfolio_overlap(pd.DataFrame(rows), prices)
+    d = df.set_index("ticker")
+    assert "3종목 중 1위" in d.loc["APA", "overlap_txt"] and not d.loc["EOG", "overlap_cut"]
+    assert d.loc["COP", "overlap_cut"] and "분산 한도 초과" in d.loc["COP", "overlap_txt"]
+    assert "상관 높음" in d.loc["XOMX", "overlap_txt"]                       # 업종은 달라도 같이 움직임
+    assert d.loc["MSFT", "overlap_txt"] == "-"
+    assert any("Oil & Gas E&P 3종목" in w for w in warns) and any("XOMX" in w for w in warns)
+
+
+# ---------------- ② 50일선 지지·반등 ----------------
+def _pullback(tail_close, tail_open=None, tail_vol=None):
+    c = list(np.linspace(50, 100, 260)) + list(tail_close)
+    o = list(np.array(c[:260]) * 0.998) + list(tail_open if tail_open is not None else np.array(tail_close) * 1.002)
+    v = [1e6] * 260 + list(tail_vol if tail_vol is not None else [1e6] * len(tail_close))
+    idx = pd.bdate_range(end="2026-11-27", periods=len(c))
+    c = np.asarray(c, float)
+    return pd.DataFrame({"Open": o, "High": np.maximum(c, o) * 1.003, "Low": np.minimum(c, o) * 0.997,
+                         "Close": c, "Volume": v}, index=idx)
+
+
+def test_bounce_support_failure_waits():
+    # 50일선(약 95.6) 아래 -2% 넘게 마감했다가 다시 50일선 위로 → 지지 실패 → 대기
+    df = _pullback([99, 97, 95, 92.5, 95.8, 96.5])
+    t = em.timing(df, {})
+    assert t["verdict"] == em.WAIT and "지지" in t["verdict_reason"] and t["method"].startswith("눌림목형(지지 확인 대기")
+    assert em.timing(df, {}, bounce_mode="off")["verdict"] == em.NOW_BUY      # 예전 규칙이면 매수
+
+
+def test_bounce_modes():
+    tail, opens = [99, 98, 97, 96.6, 96.5, 97.3], [99.2, 98.2, 97.2, 96.8, 96.7, 96.6]          # 마지막 날만 양봉
+    a = _pullback(tail, opens, [1e6, 8e5, 7e5, 7e5, 7e5, 1.5e6])                               # 터치 후 양봉+거래량
+    assert em.ma50_bounce(a, "and")[0] and em.ma50_bounce(a, "or")[0] and em.ma50_bounce(a, "support")[0]
+    b = _pullback(tail, opens, [1e6, 8e5, 7e5, 7e5, 7e5, 5e5])                                 # 양봉이지만 거래량 감소
+    assert not em.ma50_bounce(b, "and")[0] and em.ma50_bounce(b, "or")[0]
+    assert "반등 거래량 부족" in em.ma50_bounce(b, "and")[1]
+    t = em.timing(b, {}, bounce_mode="and")
+    assert t["verdict"] == em.WAIT and "반등 확인 안 됨" in t["verdict_reason"]
+    c_ = _pullback([100.5, 100.3, 100.2, 100.0, 99.9, 99.8])                                        # 아직 +2% 위에서 쉬는 중
+    assert em.ma50_bounce(c_, "support")[0] and not em.ma50_bounce(c_, "or")[0]
+    assert "눌리지 않음" in em.ma50_bounce(c_, "or")[1]
+
+
+# ---------------- ⑥ 전략별 추적 ----------------
+def test_strategy_masks_and_summary(monkeypatch, tmp_path):
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    rows = []
+    specs = [("A", True, True, 85, em.NOW_BUY, "S"), ("B", True, False, 70, em.WAIT, "대기"),
+             ("C", False, True, 95, em.NOW_BUY, "B"), ("D", True, True, 60, em.WAIT, "대기")]
+    for t, aaii, up, sc, v, g in specs:
+        rows.append({"ticker": t, "name": t, "market": "US", "price": 100.0, "score": sc, "aaii_pass": aaii,
+                     "above_200": up, "rs": 80 if up else 40, "verdict": v, "grade": g, "covered": True,
+                     "fetch_failed": False, "stop": 93.0, "target1": 120.0})
+    res = pd.DataFrame(rows)
+    m = em.strategy_masks(res, top_n=2)
+    sel = {k: sorted(res.loc[v, "ticker"]) for k, v in m.items()}
+    assert sel["① AAII 원형"] == ["A", "B", "D"] and sel["② AAII+추세(200일선·RS70)"] == ["A", "D"]
+    assert sel["③ AAII+추세+매수 타점"] == ["A"] and sel["④ 복합 점수 상위 2"] == ["A", "C"]
+    assert sel["⑤ 최종 등급 S·A·B"] == ["A", "C"]
+    # 추세 옵션을 켜든 끄든 기록은 같다 (trend_on 칸과 무관)
+    assert em.strategy_masks(res.assign(trend_on=True), 2)["① AAII 원형"].sum() == 3
+    n = em.record_picks(res, top_n=2, when=dt.datetime(2026, 10, 1))
+    assert n == 3 + 2 + 1 + 2 + 2
+    picks = em.load_picks()
+    idx = pd.bdate_range("2026-09-01", periods=60)
+    up = pd.DataFrame({"Close": np.linspace(100, 130, 60)}, index=idx)
+    flat = pd.DataFrame({"Close": np.full(60, 100.0)}, index=idx)
+    prices = {"A": up, "B": flat, "C": up, "D": flat}
+    bench = {"US": pd.DataFrame({"Close": np.full(60, 1000.0)}, index=idx)}
+    _, det = em.tracking(picks, prices, bench)
+    st = em.strategy_summary(det).set_index("구분")
+    assert st.loc["① AAII 원형", "선정 건수"] == 3 and st.loc["③ AAII+추세+매수 타점", "평균 초과수익"] > 0.2
+    assert st.loc["① AAII 원형", "20일 경과 건수"] == 3 and st.loc["② AAII+추세(200일선·RS70)", "20일 평균 초과"] > 0
+    assert "  등급 S" in st.index and "  등급 대기" in st.index
+    assert st.loc["  등급 대기", "평균 초과수익"] == 0
