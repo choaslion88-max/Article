@@ -79,8 +79,12 @@ DXCM CSGP ON MCHP BIIB CDW TTWO WBD GFS ARM PLTR APP AXON MSTR SHOP AZN PDD
 """.split()
 
 
+_US_FIX = {"BRKB": "BRK-B", "BFB": "BF-B"}
+
+
 def _clean_us(sym: str) -> str:
-    return str(sym).strip().upper().replace(".", "-")
+    s = str(sym).strip().upper().replace(".", "-")
+    return _US_FIX.get(s, s)
 
 
 def load_kr(top_n: int = 300, log=print):
@@ -105,13 +109,48 @@ def load_kr(top_n: int = 300, log=print):
             log(f"[국장] KRX 상장목록 로드: 시총 상위 {len(out)}종목")
             return out
     except Exception as e:  # noqa: BLE001
-        log(f"[국장] KRX 목록 로드 실패 → 내장 목록 사용 ({e.__class__.__name__})")
+        log(f"[국장] KRX 목록 로드 실패 → 네이버 시총순위로 재시도 ({e.__class__.__name__})")
+    try:
+        out = _load_kr_naver(top_n)
+        if out:
+            log(f"[국장] 네이버 증권 시총순위 로드: 상위 {len(out)}종목")
+            return out
+    except Exception as e:  # noqa: BLE001
+        log(f"[국장] 네이버 목록 로드 실패 → 내장 목록 사용 ({e.__class__.__name__})")
     out = []
     for code, name, mk in KR_FALLBACK[:top_n]:
         suffix = ".KS" if mk == "KOSPI" else ".KQ"
         out.append({"ticker": f"{code}{suffix}", "code": code, "name": name, "market": mk})
     log(f"[국장] 내장 목록 {len(out)}종목")
     return out
+
+
+NAVER_MV_URL = "https://m.stock.naver.com/api/stocks/marketValue/{market}?page={page}&pageSize=100"
+
+
+def _load_kr_naver(top_n: int):
+    """네이버 증권(비공식 웹 API) 시가총액 순위. KOSPI·KOSDAQ 각각 받아 합친 뒤 시총순 정렬."""
+    import requests
+    rows = []
+    for mk in ("KOSPI", "KOSDAQ"):
+        for page in range(1, top_n // 100 + 2):
+            r = requests.get(NAVER_MV_URL.format(market=mk, page=page), timeout=10,
+                             headers={"User-Agent": "Mozilla/5.0"})
+            r.raise_for_status()
+            stocks = r.json().get("stocks") or []
+            for s in stocks:
+                code, name = str(s.get("itemCode", "")), str(s.get("stockName", ""))
+                if s.get("stockEndType") != "stock" or not code.isdigit() or not code.endswith("0"):
+                    continue
+                if any(x in name for x in ("스팩", "리츠")):
+                    continue
+                mv = float(str(s.get("marketValue", "0")).replace(",", "") or 0)
+                rows.append((mv, code, name, mk))
+            if len(stocks) < 100:
+                break
+    rows.sort(reverse=True)
+    return [{"ticker": f"{c}{'.KS' if mk == 'KOSPI' else '.KQ'}", "code": c, "name": n, "market": mk}
+            for _, c, n, mk in rows[:top_n]]
 
 
 def load_us(include_ndx: bool = True, log=print):

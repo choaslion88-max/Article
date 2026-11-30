@@ -9,7 +9,8 @@
 
 - 종목을 더블클릭하면 네이버금융(국장) 또는 Finviz(미장) 페이지가 열립니다.
 - 열 제목을 클릭하면 정렬되고, CSV로 저장할 수 있습니다.
-- 데이터: Yahoo Finance(가격·재무), FinanceDataReader(KRX 상장목록, S&P500 목록)
+- 데이터: Yahoo Finance(가격·재무), 국장 종목목록은 KRX(FinanceDataReader) → 실패 시 네이버 증권 시총순위(비공식 웹 API) → 내장 목록 순, S&P500 목록은 위키백과(FinanceDataReader)
+- API 키나 회원가입은 필요 없습니다. 인터넷만 연결되어 있으면 됩니다.
 
 ## exe 받기
 1. GitHub 저장소의 **Actions** 탭에서 **Build CANSLIM exe**의 최신 실행을 엽니다.
