@@ -9,6 +9,7 @@ import threading
 import traceback
 import webbrowser
 import tkinter as tk
+import tkinter.font as tkfont
 from tkinter import ttk, messagebox, filedialog
 
 import pandas as pd
@@ -139,7 +140,8 @@ class App(tk.Tk):
         for key, title, w in cols:
             tree.heading(key, text=title, command=lambda k=key, t=tree: self._sort(t, k, False))
             anchor = "w" if key in ("name", "signals") else "center"
-            tree.column(key, width=w, anchor=anchor, stretch=key in ("signals", "name"))
+            # stretch=False: 열이 많아 창보다 넓어도 강제로 좁혀지지 않음 (가로 스크롤로 보기)
+            tree.column(key, width=w, minwidth=40, anchor=anchor, stretch=False)
         ys = ttk.Scrollbar(frame, orient="vertical", command=tree.yview)
         xs = ttk.Scrollbar(frame, orient="horizontal", command=tree.xview)
         tree.configure(yscrollcommand=ys.set, xscrollcommand=xs.set)
@@ -268,6 +270,16 @@ class App(tk.Tk):
             tag = "buy" if act == buypoint.BUY_NOW else "watch" if act.startswith("👀") else \
                 ("us" if r["market"] == "US" else "kr")
             tree.insert("", "end", values=vals, tags=(tag,))
+        self._autofit(tree, cols)
+
+    def _autofit(self, tree, cols):
+        """각 열 너비를 제목/내용 중 가장 긴 글자에 맞춤 (굵은 글씨 행 기준 여유 포함)."""
+        f = tkfont.Font(family=FONT[0], size=10, weight="bold")
+        rows = [tree.item(k, "values") for k in tree.get_children("")]
+        for i, (key, title, w) in enumerate(cols):
+            texts = [title] + [str(r[i]) for r in rows if i < len(r)]
+            need = max(f.measure(t) for t in texts) + 24
+            tree.column(key, width=max(w, min(need, 600)))
 
     def _show(self, ldf, tdf):
         bdf = buypoint.buy_table(ldf, tdf)
