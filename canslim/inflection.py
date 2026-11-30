@@ -80,12 +80,16 @@ def _yahoo(ticker, retries=3):
             tk = yf.Ticker(ticker)
             tr, rv, ee, re_ = tk.eps_trend, tk.eps_revisions, tk.earnings_estimate, tk.revenue_estimate
             info = tk.info or {}
+            try:
+                eh = tk.earnings_history
+            except Exception:  # noqa: BLE001
+                eh = None
             if (tr is None or tr.empty or "current" not in tr.columns) and len(info) <= 2:
                 if k < retries - 1:
                     time.sleep(2 + 3 * k)
                     continue
                 raise RuntimeError("Yahoo 응답 없음 (요청 제한·일시 차단 가능성)")
-            return tr, rv, ee, re_, info
+            return tr, rv, ee, re_, info, eh
         except Exception as e:  # noqa: BLE001
             last = e
             time.sleep(2 + 3 * k)
@@ -119,7 +123,7 @@ def _naver_kr(code):
 def fetch_one(ticker: str, market: str):
     rec = {"ticker": ticker}
     try:
-        tr, rv, ee, re_, info = _yahoo(ticker)
+        tr, rv, ee, re_, info, eh = _yahoo(ticker)
     except Exception as e:  # noqa: BLE001
         return {**rec, "error": str(e)}
     for per, tag in (("0y", "fy1"), ("+1y", "fy2"), ("0q", "q0"), ("+1q", "q1")):
@@ -141,6 +145,18 @@ def fetch_one(ticker: str, market: str):
                         ("freeCashflow", "fcf"), ("operatingCashflow", "ocf"), ("targetMeanPrice", "target_mean"),
                         ("numberOfAnalystOpinions", "target_n"), ("lastFiscalYearEnd", "fy_end_ts")):
         rec[k_out] = _num(info.get(k_in))
+    rec["ttm_eps_gaap"] = rec["ttm_eps"]
+    # 최근 4개 분기 실적 EPS — 전망치와 같은 기준(조정 EPS)인 실적 발표 이력을 우선 사용 (GAAP 과 섞이면 가짜 흑자전환 발생)
+    if eh is not None and not getattr(eh, "empty", True) and "epsActual" in eh.columns:
+        a = pd.to_numeric(eh["epsActual"], errors="coerce")
+        try:
+            a = a.sort_index()
+        except Exception:  # noqa: BLE001
+            pass
+        a = a.dropna()
+        if len(a) >= 4:
+            rec["ttm_eps"] = float(a.iloc[-4:].sum())
+            rec["ttm_src"] = "실적 발표 이력"
     rec["sector"], rec["industry"] = info.get("sector"), info.get("industry")
     rec["currency"], rec["fin_currency"] = info.get("currency"), info.get("financialCurrency")
     rec["yname"] = info.get("shortName") or info.get("longName")
@@ -148,6 +164,7 @@ def fetch_one(ticker: str, market: str):
         rec.update(_naver_kr(ticker[:6]))
         if _m(rec.get("ttm_eps")) and not _m(rec.get("ttm_eps_naver")):
             rec["ttm_eps"] = rec["ttm_eps_naver"]
+            rec["ttm_src"] = "네이버 분기 EPS"
     return rec
 
 

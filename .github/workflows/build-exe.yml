@@ -44,6 +44,18 @@ jobs:
           $p = Start-Process -FilePath dist\EarningsMomentum_Screener.exe -ArgumentList "--selftest" -Wait -PassThru
           Get-Content selftest_em.log -ErrorAction SilentlyContinue
           if ($p.ExitCode -ne 0) { exit 1 }
+      - name: Build exe (실적 변곡점 스크리너)
+        run: >
+          python -m PyInstaller --noconfirm --onefile --windowed --name EarningsInflection_Screener
+          --collect-all yfinance --collect-all curl_cffi --collect-all FinanceDataReader
+          --collect-data certifi --hidden-import matplotlib.backends.backend_tkagg ei_app.py
+      - name: Smoke test exe (실적 변곡점)
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $p = Start-Process -FilePath dist\EarningsInflection_Screener.exe -ArgumentList "--selftest" -Wait -PassThru
+          Get-Content selftest_ei.log -ErrorAction SilentlyContinue
+          if ($p.ExitCode -ne 0) { exit 1 }
       - uses: actions/upload-artifact@v4
         with:
           name: CANSLIM_Screener-windows
@@ -52,3 +64,7 @@ jobs:
         with:
           name: EarningsMomentum_Screener-windows
           path: canslim/dist/EarningsMomentum_Screener.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: EarningsInflection_Screener-windows
+          path: canslim/dist/EarningsInflection_Screener.exe
