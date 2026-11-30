@@ -48,6 +48,6 @@ def test_turnaround_not_counted_as_c_and_reason_shown():
     sc, flags = screener.score_leader({**base, "q_growth": None, "q_eps_note": "흑자전환", "a_growth": None}, 1.0)
     assert flags["C"] == "X" and flags["score_detail"].startswith("C0 ")
     r = {"bp_status": "매수 구간", "pattern": "평평한 베이스"}
-    row = {"price": 102, "ma50": 95, "ma200": 80, "rs": 90, "q_growth": None, "q_eps_note": "흑자전환"}
+    row = {"price": 102, "ma50": 95, "ma200": 80, "rs": 90, "q_growth": None, "q_eps_note": "흑자전환", "a_growth": 0.3}
     act, why = buypoint.decide(r, {"buy_ok": True, "state": "상승 추세"}, row)
     assert act == "🔵 기술적 매수 후보(C 미충족)" and "흑자전환" in why

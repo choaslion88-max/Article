@@ -345,6 +345,7 @@ class App(tk.Tk):
         tree.tag_configure("weak", background="#eef7d9")
         tree.tag_configure("cand", background="#d6eaf8", font=(FONT[0], 10, "bold"))
         tree.tag_configure("nodata", background="#eeeeee")
+        tree.tag_configure("observe", foreground="#7f8c8d")
         tree.tag_configure("watch", background="#fff6bf")
         tree.tag_configure("sell", background="#f9d0cc", font=(FONT[0], 10, "bold"))
         tree.tag_configure("take", background="#e8daef", font=(FONT[0], 10, "bold"))
@@ -396,7 +397,8 @@ class App(tk.Tk):
             tag = ("sell" if sell.startswith(("🔴", "⚠")) else "take" if sell.startswith("💰")
                    else "buy" if act == buypoint.BUY_NOW else "cand" if act.startswith("🔵")
                    else "weak" if act.startswith("🟡") else "nodata" if act.startswith("⚪")
-                   else "watch" if act.startswith("👀") else ("us" if row.get("market") == "US" else "kr"))
+                   else "watch" if act.startswith("👀") else "observe" if act.startswith("👁")
+                   else ("us" if row.get("market") == "US" else "kr"))
             iid = str(row.get("ticker"))
             if tree.exists(iid):
                 continue
@@ -646,7 +648,8 @@ class App(tk.Tk):
         cand = bdf[bdf["action"].astype(str).str.startswith("🔵")]
         weak = bdf[bdf["action"].astype(str).str.startswith("🟡")]
         blocked = bdf[(bdf["bp_status"] == "매수 구간") & bdf["action"].astype(str).str.startswith(("⏸", "⚠"))]
-        watch = bdf[bdf["bp_status"] == "피벗 근접"]
+        watch = bdf[bdf["action"].astype(str).str.startswith("👀")]
+        observe = bdf[bdf["action"].astype(str).str.startswith("👁")]
         msg = "지금 매수 조건을 모두 충족한 종목이 없습니다.\n"
         for _, r in cand.head(8).iterrows():
             msg += f"\n{r['action']} — {r['name']} ({r['code']})\n    {r.get('buy_reason', '')}"
@@ -657,8 +660,11 @@ class App(tk.Tk):
         if not blocked.empty:
             msg += f"\n⏸ 매수 구간이지만 시장 약세로 보류: {', '.join(blocked['name'].head(5))}"
         if not watch.empty:
-            msg += f"\n👀 피벗 근접(돌파 감시): {len(watch)}종목 ({', '.join(watch['name'].head(5))})"
-            msg += "\n\n'⏱ 실시간 감시'를 켜두면 돌파 시 알려드립니다."
+            msg += f"\n👀 돌파 대기(매수 자격 충족): {len(watch)}종목 ({', '.join(watch['name'].head(5))})"
+            msg += "\n   '⏱ 실시간 감시'를 켜두면 돌파 시 알려드립니다."
+        if not observe.empty:
+            msg += (f"\n👁 기술적 관찰만(실적·RS·패턴 자격 미달, 돌파해도 매수 불가): {len(observe)}종목"
+                    "  — 이유는 '판단 사유' 칸 참고")
         messagebox.showinfo("매수 시점 결과", msg)
 
     def _notify(self, rows, why, sell=False):
@@ -1066,9 +1072,13 @@ HELP = """[🎯 매수 시점 탭]
    ⑤ 주가 > 50일선 > 200일선, RS 80 이상
  🟡 약한 신호 = ①~④는 충족했지만 ⑤ 미달 (5년 백테스트에서 지수 대비 초과수익 없음)
  ①~⑤(기술적 매수 조건)를 모두 충족해도 아래에 해당하면 '지금 매수!' 대신 🔵로 표시 ('판단 사유' 칸 참고)
-   🔵 기술적 매수 후보(C 미충족) = 최근 분기 EPS 전년동기 대비 +25% 미만 또는 실적 데이터 없음
-   🔵 피벗 유효성 확인 필요 = 베이스 패턴 불명확 → '판단 사유'에 피벗 산정 근거 표시
-   둘 다 해당하면 두 사유를 함께 표시
+   🔵 기술적 매수 후보(C·A 미충족) = 최근 분기 EPS 전년동기 대비 +25% 미만(C), 또는 연간 EPS 성장률
+      (최대 3년 연평균) +25% 미만(A), 또는 실적 데이터 없음·흑자전환
+   🔵 피벗 유효성 확인 필요 = 베이스 패턴 불명확·오닐 조건 미달 → '판단 사유'에 피벗 산정 근거 표시
+   여러 개 해당하면 사유를 함께 표시
+ 👀 피벗 돌파+거래량 확인 시 매수 = 아직 돌파 전이지만 매수 자격(RS 80↑·상승 추세·C·A·유효한 패턴) 충족 → 돌파 감시
+ 👁 기술적 관찰만 = 차트상 피벗 근처지만 자격 미달 → 돌파해도 '지금 매수!'가 되지 않음
+ 모든 종목의 '판단 사유' 칸에 그 판단의 이유(시장 상태·거래량 부족·자격 미달 항목 등)를 표시
  ⚪ 데이터 부족(RS·이동평균) = RS 등급·50일선·200일선 중 하나라도 없으면 매수 신호를 내지 않음
 
 [피벗(매수 기준가)은 차트 패턴에서 산출] — '패턴'·'피벗 근거' 칸, 차트의 ★ 표시

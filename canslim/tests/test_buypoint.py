@@ -25,8 +25,8 @@ def test_buy_zone():
     r = buypoint.analyze(base_then([102, 102.5]))
     assert r["bp_status"] == "매수 구간", r
     assert abs(r["pivot"] - 100.5) < 0.6 and r["base_weeks"] >= 5
-    good = {"price": 102, "ma50": 95, "ma200": 80, "rs": 90, "q_growth": 0.30}
-    weak = {"price": 102, "ma50": 95, "ma200": 80, "rs": 60, "q_growth": 0.30}
+    good = {"price": 102, "ma50": 95, "ma200": 80, "rs": 90, "q_growth": 0.30, "a_growth": 0.30}
+    weak = {"price": 102, "ma50": 95, "ma200": 80, "rs": 60, "q_growth": 0.30, "a_growth": 0.30}
     up = {"buy_ok": True, "state": "상승 추세"}
     assert r["pattern"] != buypoint.UNCLEAR_PATTERN
     assert buypoint.action(r, up, good) == buypoint.BUY_NOW
@@ -67,7 +67,7 @@ def test_follow_through():
 def test_final_decision_c_and_pivot_checks():
     r = buypoint.analyze(base_then([102, 102.5]))
     up = {"buy_ok": True, "state": "상승 추세"}
-    row = {"price": 102, "ma50": 95, "ma200": 80, "rs": 90}
+    row = {"price": 102, "ma50": 95, "ma200": 80, "rs": 90, "a_growth": 0.30}
     before = {k: r[k] for k in ("pivot", "buy_hi", "stop", "target", "bp_status")}
 
     # 1) C 미충족 (분기 EPS +10%) → 기술적 매수 후보
@@ -89,7 +89,8 @@ def test_final_decision_c_and_pivot_checks():
 
     # 기술적 조건이 미달이면 기존 판단 그대로 (C·패턴 검사는 지금 매수 후보에만 적용)
     down = {"buy_ok": False, "state": "하락 추세"}
-    assert buypoint.decide(unclear, down, {**row, "q_growth": 0.05}) == ("⏸ 시장 약세 — 보류", "")
+    act_d, why_d = buypoint.decide(unclear, down, {**row, "q_growth": 0.05})
+    assert act_d == "⏸ 시장 약세 — 보류" and "시장(M)" in why_d and "C +5%" in why_d   # 사유: 시장 + 실적·패턴
     # 가격·손절·목표는 바뀌지 않음
     assert {k: r[k] for k in before} == before
     # 정렬: 지금 매수 → 🔵 → 🟡
@@ -100,9 +101,46 @@ def test_final_decision_c_and_pivot_checks():
 def test_missing_rs_or_ma_blocks_buy_signal():
     r = buypoint.analyze(base_then([102, 102.5]))
     up = {"buy_ok": True, "state": "상승 추세"}
-    full = {"price": 102, "ma50": 95, "ma200": 80, "rs": 90, "q_growth": 0.4}
+    full = {"price": 102, "ma50": 95, "ma200": 80, "rs": 90, "q_growth": 0.4, "a_growth": 0.3}
     assert buypoint.decide(r, up, full)[0] == buypoint.BUY_NOW
     for k, bad in (("rs", None), ("rs", float("nan")), ("ma50", None), ("ma200", float("nan"))):
         act, why = buypoint.decide(r, up, {**full, k: bad})
-        assert act == buypoint.NO_DATA and why == "", (k, act)
+        assert act == buypoint.NO_DATA and "데이터 없음" in why, (k, act, why)
     assert buypoint.rank_of(buypoint.NO_DATA, "매수 구간") > buypoint.rank_of("🟡 약한 신호", "매수 구간")
+
+
+def test_a_requirement_and_combined_labels():
+    r = buypoint.analyze(base_then([102, 102.5]))
+    up = {"buy_ok": True, "state": "상승 추세"}
+    row = {"price": 102, "ma50": 95, "ma200": 80, "rs": 90, "q_growth": 0.40}
+    act, why = buypoint.decide(r, up, {**row, "a_growth": 0.18})
+    assert act == "🔵 기술적 매수 후보(A 미충족)" and "+18%" in why and "연간 EPS" in why
+    act, _ = buypoint.decide(r, up, {**row, "q_growth": 0.1, "a_growth": None, "a_eps_note": "흑자전환"})
+    assert act == "🔵 기술적 매수 후보(C·A 미충족)"
+    act, why = buypoint.decide(r, up, {**row, "a_growth": 0.30})
+    assert act == buypoint.BUY_NOW and "모든 조건 충족" in why
+
+
+def test_pre_breakout_watch_split_and_reasons():
+    near = {"bp_status": "피벗 근접", "pivot": 100.0, "pattern": "평평한 베이스", "pattern_valid": True,
+            "need_vol": 1.4e6, "ext": -0.02}
+    up = {"buy_ok": True, "state": "상승 추세"}
+    q = {"price": 98, "ma50": 95, "ma200": 80, "rs": 90, "q_growth": 0.4, "a_growth": 0.3}
+    act, why = buypoint.decide(near, up, q)
+    assert act == buypoint.WATCH_OK and "자격 충족" in why and "1,400,000주" in why
+    act, why = buypoint.decide(near, {"buy_ok": False, "state": "반등 시도 5일째"}, q)
+    assert act.startswith(buypoint.WATCH_OK) and "시장 확인 필요" in act and "반등 시도 5일째" in why
+    # 실적·RS 미달 → 돌파해도 매수 불가인 관찰 종목
+    act, why = buypoint.decide(near, up, {**q, "q_growth": 0.03, "rs": 58})
+    assert act == buypoint.OBSERVE and "C +3%" in why and "RS 58 < 80" in why
+    act, why = buypoint.decide({**near, "pattern_valid": False, "invalid_reason": "선행 상승 15% < 30%"}, up, q)
+    assert act == buypoint.OBSERVE and "패턴 오닐 조건 미달" in why
+    weak_vol = {**near, "bp_status": "돌파(거래량 부족)", "bo_vol": 0.87, "ext": 0.02}
+    act, why = buypoint.decide(weak_vol, up, q)
+    assert act == buypoint.WATCH_OK and "0.87배 < 1.4배" in why
+    assert buypoint.rank_of(buypoint.WATCH_OK, "피벗 근접") < buypoint.rank_of(buypoint.OBSERVE, "피벗 근접") \
+        < buypoint.rank_of("-", "베이스 형성 중")
+    # 그 밖의 상태도 사유가 채워진다
+    for st, extra in (("추격 금지", {"ext": 0.08}), ("돌파 실패", {}), ("베이스 형성 중", {"ext": -0.12}),
+                      ("베이스 없음", {}), ("베이스 너무 깊음", {})):
+        assert buypoint.decide({"bp_status": st, "pivot": 100.0, **extra}, up, q)[1], st

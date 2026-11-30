@@ -105,7 +105,7 @@ def test_oneil_prior_uptrend_required():
     r = {"bp_status": "매수 구간", "pattern": b["pattern"], "pattern_valid": False,
          "invalid_reason": b["invalid_reason"], "pivot_note": "컵앤핸들 ..."}
     act, why = buypoint.decide(r, {"buy_ok": True, "state": "상승 추세"},
-                               {"price": 102, "ma50": 95, "ma200": 80, "rs": 90, "q_growth": 0.5})
+                               {"price": 102, "ma50": 95, "ma200": 80, "rs": 90, "q_growth": 0.5, "a_growth": 0.3})
     assert act == "🔵 피벗 유효성 확인 필요" and "오닐 조건 미달" in why
 
 

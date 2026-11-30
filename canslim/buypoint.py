@@ -22,9 +22,12 @@
 4. 기술적 매수 조건 = 매수 구간 + 시장(M) '상승 추세'/'상승 전환 확인(팔로스루)'
    + 주가 > 50일선 > 200일선 + RS 80 이상 (5년 백테스트에서 이 조건일 때 지수 대비 초과수익이 뚜렷)
 5. 최종 판단: 기술적 매수 조건을 모두 충족해도
-   - C(최근 분기 EPS +25% 이상) 미충족 → '🔵 기술적 매수 후보(C 미충족)'
-   - 베이스 패턴 불명확 → '🔵 피벗 유효성 확인 필요' (+ 피벗 산정 근거 표시)
-   - 둘 다 → 두 사유를 함께 표시. 둘 다 통과해야 '🟢 지금 매수!'
+   - C(최근 분기 EPS +25%↑)·A(연간 EPS 최대 3년 연평균 +25%↑) 미충족 → '🔵 기술적 매수 후보(C·A 미충족)'
+   - 베이스 패턴 불명확·오닐 조건 미달 → '🔵 피벗 유효성 확인 필요' (+ 피벗 산정 근거 표시)
+   - 여러 개면 사유를 함께 표시. 모두 통과해야 '🟢 지금 매수!'
+6. 돌파 전 종목도 같은 자격(RS·추세·C·A·패턴)을 미리 확인해
+   충족 → '👀 피벗 돌파+거래량 확인 시 매수', 미달 → '👁 기술적 관찰만 — 돌파해도 매수 불가'
+   모든 종목의 '판단 사유'에 왜 그 판단인지 기록
 """
 from __future__ import annotations
 
@@ -54,7 +57,7 @@ TIERS = ((195, 0.50, "장기"), (65, 0.25, "단기"))
 ACTION_ORDER = [BUY_NOW, "🔵", "🟡", "⚪", "⚠", "⏸"]
 STATUS_ORDER = {"피벗 근접": 6, "돌파(거래량 부족)": 7, "피벗 위(돌파 미확인)": 7, "베이스 형성 중": 8,
                 "추격 금지": 9, "돌파 실패": 10, "베이스 없음": 11, "베이스 너무 깊음": 12, "데이터 부족": 13}
-RANK_TEXT = "정렬 기준: ① 판단(🟢 지금 매수 → 🔵 기술적 매수 후보·피벗 확인 필요 → 🟡 약한 신호 → ⚪ 데이터 부족 → ⚠/⏸ 시장 대기 → 👀 피벗 근접 → 돌파·거래량 부족 → 베이스 형성 중 → 추격 금지 → 돌파 실패) ② 같은 단계 안에서는 CAN SLIM 점수 높은 순"
+RANK_TEXT = "정렬 기준: ① 판단(🟢 지금 매수 → 🔵 기술적 매수 후보·피벗 확인 필요 → 🟡 약한 신호 → ⚪ 데이터 부족 → ⚠/⏸ 시장 대기 → 👀 피벗 근접(자격 충족) → 👁 관찰(자격 미달) → 베이스 형성 중 → 추격 금지 → 돌파 실패) ② 같은 단계 안에서는 CAN SLIM 점수 높은 순"
 
 
 # ======================================================================
@@ -379,43 +382,124 @@ NO_DATA = "⚪ 데이터 부족(RS·이동평균) — 매수 신호 보류"
 
 UNCLEAR_PATTERN = "베이스(패턴 불명확)"
 C_MIN = 0.25            # C: 최근 분기 EPS 전년동기 대비 +25% 이상 (점수 배점의 C 기준과 동일)
+A_MIN = 0.25            # A: 연간 EPS 성장률(최대 3년 연평균) +25% 이상 (점수 배점의 A 기준과 동일)
 LABEL_NO_C = "기술적 매수 후보(C 미충족)"
 LABEL_PIVOT = "피벗 유효성 확인 필요"
+WATCH_OK = "👀 피벗 돌파+거래량 확인 시 매수"
+OBSERVE = "👁 기술적 관찰만 — 돌파해도 매수 불가"
+
+
+def _px(v):
+    return "-" if _missing(v) else (f"{v:,.0f}" if v >= 1000 else f"{v:,.2f}")
+
+
+def _eps_check(row, key, note_key, minv, letter, desc):
+    """EPS 자격 확인 → None(충족) 또는 (긴 사유, 짧은 사유)."""
+    v, note = row.get(key), row.get(note_key)
+    note = None if _missing(note) else note
+    if not _missing(v) and v >= minv:
+        return None
+    if _missing(v):
+        cur = {"흑자전환": "흑자전환(증가율 산정 불가)", "적자지속": "적자 지속"}.get(note, "EPS 데이터 없음")
+    else:
+        label = {"흑자전환": "직전 대비 흑자전환", "적자전환": "직전 대비 적자전환"}.get(note, note)
+        cur = f"{v:+.0%}" + (f" ({label})" if label else "")
+    return (f"{letter} 미충족: {desc} {cur} (기준 +25% 이상, 순이익으로 대체하지 않음)", f"{letter} {cur}")
 
 
 def final_checks(bp: dict, row: dict | None):
-    """기술적 매수 조건을 모두 충족한 종목의 최종 확인.
-    반환: (미충족 항목 라벨 목록, 사유 설명 목록). 둘 다 비어 있으면 '지금 매수!'."""
-    labels, reasons = [], []
-    qg = (row or {}).get("q_growth")
-    note = (row or {}).get("q_eps_note")
-    note = None if _missing(note) else note
-    if _missing(qg) or qg < C_MIN:
-        labels.append(LABEL_NO_C)
-        if _missing(qg):
-            cur = {"흑자전환": "흑자전환(증가율 산정 불가)", "적자지속": "적자 지속"}.get(note, "EPS 데이터 없음")
-        else:
-            cur = f"{qg:+.0%}" + (f" ({note})" if note else "")
-        reasons.append(f"C 미충족: 최근 분기 EPS 전년동기 대비 {cur} (기준 +25% 이상, 순이익으로 대체하지 않음)")
+    """CAN SLIM 실적 자격(C·A)과 피벗 유효성.
+    반환: (판단 라벨 목록, 긴 사유 목록, 짧은 사유 목록). 모두 비어 있으면 자격 충족."""
+    row = row or {}
+    labels, reasons, short, eps_fail = [], [], [], []
+    for args in (("q_growth", "q_eps_note", C_MIN, "C", "최근 분기 EPS 전년동기 대비"),
+                 ("a_growth", "a_eps_note", A_MIN, "A", "연간 EPS 성장률(최대 3년 연평균)")):
+        r = _eps_check(row, *args)
+        if r:
+            eps_fail.append(args[3])
+            reasons.append(r[0])
+            short.append(r[1])
+    if eps_fail:
+        labels.append(f"기술적 매수 후보({'·'.join(eps_fail)} 미충족)")
     if bp.get("pattern") == UNCLEAR_PATTERN:
         labels.append(LABEL_PIVOT)
         reasons.append("베이스 패턴 불명확 → 피벗 산정 근거: " + str(bp.get("pivot_note") or "구간 최고가"))
+        short.append("패턴 불명확")
     elif bp.get("pattern_valid") is False:
         labels.append(LABEL_PIVOT)
         reasons.append(f"{bp.get('pattern')} 모양이지만 오닐 조건 미달({bp.get('invalid_reason')}) → 피벗 산정 근거: "
                        + str(bp.get("pivot_note") or ""))
-    return labels, reasons
+        short.append(f"패턴 오닐 조건 미달({bp.get('invalid_reason')})")
+    return labels, reasons, short
+
+
+def _stock_shortfalls(row: dict):
+    """RS·추세 조건 미달 사유 (짧게)."""
+    if strong_stock(row) is None:
+        return ["RS·이동평균 데이터 없음"]
+    out = []
+    if row["rs"] < MIN_RS_BUY:
+        out.append(f"RS {int(row['rs'])} < {MIN_RS_BUY}")
+    if not (row["price"] > row["ma50"] > row["ma200"]):
+        out.append("주가>50일선>200일선 아님")
+    return out
 
 
 def decide(bp: dict, market: dict | None, row: dict | None = None):
-    """최종 매수 판단 → (판단 문구, 판단 사유). 매수 시점 분석·점수·가격은 바꾸지 않고 문구만 결정한다."""
-    act = _technical_action(bp, market, row)
-    if act != BUY_NOW:
-        return act, ""
-    labels, reasons = final_checks(bp, row)
-    if not labels:
-        return BUY_NOW, ""
-    return "🔵 " + " · ".join(labels), " / ".join(reasons)
+    """최종 매수 판단 → (판단 문구, 판단 사유).
+    매수 시점 분석·점수·가격·손절·목표는 바꾸지 않고, 판단 문구와 그 이유만 정한다.
+    '🟢 지금 매수!' = 매수 구간 + 시장(M) OK + RS 80↑ & 주가>50일선>200일선 + C·A 충족 + 유효한 패턴."""
+    row = row or {}
+    m = market or {}
+    st = bp.get("bp_status")
+    buy_ok = m.get("buy_ok", False)
+    mkt = "" if buy_ok else f"시장(M) {m.get('state') or '알 수 없음'} — 상승 추세·팔로스루 확인 전"
+    labels, reasons, short = final_checks(bp, row)
+    stock_short = _stock_shortfalls(row)
+    act = _technical_action(bp, m, row)
+
+    if act == BUY_NOW:
+        if not labels:
+            return BUY_NOW, "모든 조건 충족: 거래량 동반 피벗 돌파·매수 범위·시장(M)·RS 80↑·상승 추세·C·A·유효한 패턴"
+        return "🔵 " + " · ".join(labels), " / ".join(reasons)
+    if st == "매수 구간":                      # 시장 대기(⏸·⚠) 또는 🟡 약한 신호·⚪ 데이터 부족
+        why = []
+        if act.startswith(("⏸", "⚠")):
+            why.append(mkt)
+        if stock_short:
+            why.append("종목: " + ", ".join(stock_short))
+        if short:
+            why.append("실적·패턴: " + ", ".join(short))
+        return act, " / ".join(why)
+    if st in ("피벗 근접", "돌파(거래량 부족)", "피벗 위(돌파 미확인)"):
+        blockers = stock_short + short
+        if blockers:
+            return OBSERVE, "돌파해도 '지금 매수' 불가 — " + ", ".join(blockers) + (f" / {mkt}" if mkt else "")
+        if st == "돌파(거래량 부족)":
+            how = f"돌파일 거래량 {bp.get('bo_vol', float('nan')):.2f}배 < {BO_VOL}배 → 거래량 실린 재돌파 대기"
+        elif st == "피벗 위(돌파 미확인)":
+            how = "피벗 위지만 거래량 동반 돌파가 확인되지 않음"
+        else:
+            nv = bp.get("need_vol")
+            how = (f"피벗 {_px(bp.get('pivot'))} 종가 돌파 + 거래량 50일 평균×{BO_VOL}"
+                   + ("" if _missing(nv) else f"(≥{nv:,.0f}주)") + " 필요")
+        return WATCH_OK + ("" if buy_ok else " (시장 확인 필요)"), "자격 충족(RS·추세·C·A·패턴) / " + how + (
+            f" / {mkt}" if mkt else "")
+    tail = (" / 자격 미달: " + ", ".join(stock_short + short)) if (stock_short or short) else ""
+    ext = bp.get("ext")
+    if st == "추격 금지":
+        return act, f"피벗 대비 {ext:+.1%} — 매수 상한(+5%) 초과, 피벗 부근 눌림 대기" + tail
+    if st == "돌파 실패":
+        return act, "돌파 후 피벗 -3% 아래로 되밀림" + tail
+    if st == "베이스 형성 중":
+        return act, ("" if _missing(ext) else f"피벗 {_px(bp.get('pivot'))}까지 {-ext:.1%} 남음") + tail
+    if st == "베이스 없음":
+        return act, "최근 5주 안에 고점 — 아직 베이스(바닥 다지기) 없음" + tail
+    if st == "베이스 너무 깊음":
+        return act, "조정 폭이 너무 깊어 유효한 베이스 아님" + tail
+    if st == "데이터 부족":
+        return act, "가격 데이터 부족"
+    return act, ""
 
 
 def action(bp: dict, market: dict | None, row: dict | None = None):
@@ -446,11 +530,13 @@ def _technical_action(bp: dict, market: dict | None, row: dict | None = None):
     return "-"
 
 
-def rank_of(action_text: str, status: str) -> int:
+def rank_of(action_text: str, status: str) -> float:
     a = str(action_text or "")
     for i, prefix in enumerate(ACTION_ORDER):
         if a.startswith(prefix):
             return i
+    if a.startswith("👁"):                     # 자격 미달 관찰 종목은 같은 상태의 자격 충족 종목 뒤로
+        return STATUS_ORDER.get(status, 14) + 0.5
     return STATUS_ORDER.get(status, 14)
 
 
