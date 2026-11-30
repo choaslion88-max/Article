@@ -20,6 +20,8 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 import numpy as np
 import pandas as pd
 
+import buypoint
+
 MIN_BARS = 260           # 약 1년 이상의 일봉 필요
 MIN_VALUE = {"US": 5e6, "KOSPI": 1e9, "KOSDAQ": 1e9}  # 50일 평균 거래대금 하한 ($ / 원)
 
@@ -60,9 +62,38 @@ def download_prices(tickers, period="2y", chunk=80, progress=None, log=print):
 # ======================================================================
 # M : 시장 방향
 # ======================================================================
+FTD_GAIN = 0.0125   # 팔로스루 데이 최소 상승률
+
+
+def rally_status(df: pd.DataFrame):
+    """오닐식 바닥 반등 판정.
+    최근 60일 최저점(고점 대비 7% 이상 하락) 이후 첫 상승일 = 반등 시도 1일째.
+    4일째 이후 지수가 +1.25% 이상 오르고 거래량이 전날보다 늘면 = 팔로스루 데이(상승 전환 확인).
+    반환: None | {"kind": "ftd"|"rally", "day": n, "ftd_ago": n}
+    """
+    c = df["Close"].astype(float).values
+    v = df["Volume"].astype(float).fillna(0).values if "Volume" in df else np.zeros(len(c))
+    t = len(c) - 1
+    w0 = max(0, t - 59)
+    lo = w0 + int(np.argmin(c[w0:]))
+    peak = c[max(0, lo - 120):lo + 1].max()
+    if c[lo] / peak - 1 > -0.07 or lo == t:
+        return None
+    day1 = next((j for j in range(lo + 1, t + 1) if c[j] > c[j - 1]), None)
+    if day1 is None:
+        return None
+    has_vol = v[-30:].sum() > 0
+    for k in range(day1 + 3, t + 1):
+        if c[k] / c[k - 1] - 1 >= FTD_GAIN and (not has_vol or v[k] > v[k - 1]):
+            if t - k <= 30:
+                return {"kind": "ftd", "day": k - day1 + 1, "ftd_ago": t - k}
+            return None
+    return {"kind": "rally", "day": t - day1 + 1}
+
+
 def market_direction(df: pd.DataFrame | None):
     if df is None or len(df) < 200:
-        return {"state": "알수없음", "score": 0.5, "text": "데이터 없음"}
+        return {"state": "알수없음", "score": 0.5, "text": "데이터 없음", "buy_ok": False}
     c = df["Close"]
     ma50, ma200 = c.rolling(50).mean(), c.rolling(200).mean()
     last, m50, m200 = c.iloc[-1], ma50.iloc[-1], ma200.iloc[-1]
@@ -74,13 +105,20 @@ def market_direction(df: pd.DataFrame | None):
         vol_up = df["Volume"] > df["Volume"].shift(1)
         dist = int(((chg < -0.002) & vol_up).iloc[-25:].sum())
     if last > m50 > m200 and m50_up and dist < 6:
-        state, score = "상승 추세", 1.0
-    elif last > m200:
-        state, score = "조정/혼조", 0.5
+        state, score, ok = "상승 추세", 1.0, True
     else:
-        state, score = "하락 추세", 0.0
+        rs = rally_status(df)
+        if rs and rs["kind"] == "ftd":
+            ago = "오늘" if rs["ftd_ago"] == 0 else f"{rs['ftd_ago']}일 전"
+            state, score, ok = f"상승 전환 확인(팔로스루 {ago})", 0.8, True
+        elif last > m200:
+            state, score, ok = "조정/혼조", 0.5, False
+        elif rs and rs["kind"] == "rally":
+            state, score, ok = f"반등 시도 {rs['day']}일째", 0.2, False
+        else:
+            state, score, ok = "하락 추세", 0.0, False
     text = f"{state} | 지수 {last:,.2f}, 50일선 대비 {last / m50 - 1:+.1%}, 200일선 대비 {last / m200 - 1:+.1%}, 분배일 {dist}"
-    return {"state": state, "score": score, "text": text}
+    return {"state": state, "score": score, "text": text, "buy_ok": ok}
 
 
 # ======================================================================
@@ -273,7 +311,7 @@ def score_leader(r: dict, m_score: float):
     flags["I"] = _flag(None if inst is None else inst >= 0.2)
     # M (10)
     s += 10 * m_score
-    flags["M"] = _flag(m_score >= 1.0)
+    flags["M"] = _flag(m_score >= 0.8)
     return round(s, 1), flags
 
 
@@ -334,9 +372,8 @@ def run_scan(universe: list[dict], bench: dict[str, pd.DataFrame], *, top_n=30,
             add_rs_rating(sub)
     log(f"  유동성 필터 통과: {len(rows)}종목")
 
-    m_scores = {}
-    for mk, key in (("KOSPI", "KOSPI"), ("KOSDAQ", "KOSDAQ"), ("US", "US")):
-        m_scores[mk] = market_direction(bench.get(key))["score"]
+    markets = {mk: market_direction(bench.get(mk)) for mk in ("KOSPI", "KOSDAQ", "US")}
+    m_scores = {mk: m["score"] for mk, m in markets.items()}
 
     # --- 1차(기술적) 후보 선별
     lead_c = [r for r in rows if r["price"] > r["ma50"] > r["ma200"] and r["from_high"] >= -0.25
@@ -377,6 +414,8 @@ def run_scan(universe: list[dict], bench: dict[str, pd.DataFrame], *, top_n=30,
         sc, sig = score_turnaround(r, m_scores.get(r["market"], 0.5))
         turns.append({**r, "score": sc, "signals": sig})
 
+    buypoint.annotate(leaders, prices, markets)
+    buypoint.annotate(turns, prices, markets)
     ldf = pd.DataFrame(leaders)
     tdf = pd.DataFrame(turns)
     if not ldf.empty:

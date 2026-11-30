@@ -13,6 +13,7 @@ from tkinter import ttk, messagebox, filedialog
 
 import pandas as pd
 
+import buypoint
 import screener
 import universe
 
@@ -26,26 +27,36 @@ LEADER_COLS = [
     ("I", "I", 30), ("M", "M", 30),
     ("q_growth", "분기EPS%", 80), ("a_growth", "연EPS%", 70), ("rev_growth", "매출%", 65),
     ("rs", "RS", 45), ("from_high", "고점대비", 75), ("ud_ratio", "업/다운볼륨", 85),
-    ("inst", "기관%", 60),
+    ("inst", "기관%", 60), ("action", "매수 판단", 210),
+]
+BUY_COLS = [
+    ("rank", "순위", 45), ("market", "시장", 65), ("code", "코드", 80), ("name", "종목명", 150),
+    ("action", "판단", 230), ("bp_status", "상태", 120), ("price", "현재가", 90),
+    ("pivot", "매수기준가(피벗)", 115), ("buy_hi", "매수 상한(+5%)", 110), ("ext", "피벗 대비", 75),
+    ("bo_vol", "돌파 거래량", 85), ("stop", "손절가(-7%)", 95), ("target", "1차 목표(+20%)", 105),
+    ("base_weeks", "베이스(주)", 75), ("base_depth", "베이스 깊이", 80), ("score", "점수", 55),
+    ("source", "출처", 110),
 ]
 TURN_COLS = [
     ("rank", "순위", 45), ("market", "시장", 65), ("code", "코드", 80), ("name", "종목명", 170),
     ("price", "현재가", 90), ("score", "점수", 55),
     ("rs", "RS", 45), ("rs_chg", "RS변화", 60), ("q_growth", "분기EPS%", 80),
     ("from_high", "고점대비", 75), ("from_low", "저점대비", 75), ("vol_surge", "거래량배수", 80),
-    ("signals", "발생 신호", 420),
+    ("action", "매수 판단", 210), ("signals", "발생 신호", 420),
 ]
 
 
 def fmt(key, v, market=""):
     if v is None or (isinstance(v, float) and pd.isna(v)):
         return "-"
-    if key in ("q_growth", "a_growth", "rev_growth", "from_high", "from_low", "inst"):
+    if key in ("q_growth", "a_growth", "rev_growth", "from_high", "from_low", "inst", "ext", "base_depth"):
         return f"{v * 100:+.0f}%" if key != "inst" else f"{v * 100:.0f}%"
-    if key == "price":
+    if key in ("price", "pivot", "buy_hi", "stop", "target"):
         return f"{v:,.0f}" if market != "US" else f"{v:,.2f}"
-    if key in ("ud_ratio", "vol_surge"):
+    if key in ("ud_ratio", "vol_surge", "bo_vol"):
         return f"{v:.2f}"
+    if key == "base_weeks":
+        return f"{v:.0f}"
     if key in ("rs", "rs_chg", "rank"):
         return f"{int(v)}"
     return str(v)
@@ -64,7 +75,7 @@ class App(tk.Tk):
             pass
         style.configure("Treeview", rowheight=24)
         self.q: queue.Queue = queue.Queue()
-        self.results = {"leaders": pd.DataFrame(), "turn": pd.DataFrame()}
+        self.results = {"buy": pd.DataFrame(), "leaders": pd.DataFrame(), "turn": pd.DataFrame()}
         self._build()
         self.after(100, self._poll)
 
@@ -108,8 +119,10 @@ class App(tk.Tk):
 
         self.nb = ttk.Notebook(self)
         self.nb.pack(fill="both", expand=True, padx=8, pady=4)
+        self.tree_buy = self._make_tree(self.nb, BUY_COLS)
         self.tree_lead = self._make_tree(self.nb, LEADER_COLS)
         self.tree_turn = self._make_tree(self.nb, TURN_COLS)
+        self.nb.add(self.tree_buy.master, text="  🎯 매수 시점  ")
         self.nb.add(self.tree_lead.master, text="  🔥 지금 잘나가는 주도주 (CAN SLIM 충족)  ")
         self.nb.add(self.tree_turn.master, text="  📈 추세 전환 – 이제 잘나갈 후보  ")
 
@@ -137,6 +150,8 @@ class App(tk.Tk):
         frame.columnconfigure(0, weight=1)
         tree.tag_configure("kr", background="#fff8f0")
         tree.tag_configure("us", background="#f0f6ff")
+        tree.tag_configure("buy", background="#c8f7c5", font=(FONT[0], 10, "bold"))
+        tree.tag_configure("watch", background="#fff6bf")
         tree.bind("<Double-1>", lambda e, t=tree: self._open(t))
         return tree
 
@@ -200,7 +215,7 @@ class App(tk.Tk):
             messagebox.showwarning("알림", "국장 또는 미장을 하나 이상 선택하세요.")
             return
         self.btn.configure(state="disabled")
-        for t in (self.tree_lead, self.tree_turn):
+        for t in (self.tree_buy, self.tree_lead, self.tree_turn):
             t.delete(*t.get_children())
         opts = dict(kr=self.var_kr.get(), us=self.var_us.get(), kr_n=int(self.var_kr_n.get()),
                     ndx=self.var_ndx.get(), top=int(self.var_top.get()))
@@ -249,25 +264,54 @@ class App(tk.Tk):
         df["rank"] = df.groupby(df["market"] == "US").cumcount() + 1
         for _, r in df.iterrows():
             vals = [fmt(k, r.get(k), r["market"]) for k, _, _ in cols]
-            tree.insert("", "end", values=vals, tags=("us" if r["market"] == "US" else "kr",))
+            act = str(r.get("action") or "")
+            tag = "buy" if act == buypoint.BUY_NOW else "watch" if act.startswith("👀") else \
+                ("us" if r["market"] == "US" else "kr")
+            tree.insert("", "end", values=vals, tags=(tag,))
 
     def _show(self, ldf, tdf):
-        self.results = {"leaders": ldf, "turn": tdf}
+        bdf = buypoint.buy_table(ldf, tdf)
+        self.results = {"buy": bdf, "leaders": ldf, "turn": tdf}
+        self._fill(self.tree_buy, bdf, BUY_COLS)
+        self.nb.select(0)
         self._fill(self.tree_lead, ldf, LEADER_COLS)
         self._fill(self.tree_turn, tdf, TURN_COLS)
         self.btn.configure(state="normal")
         self.plabel.configure(text=f"완료: 주도주 {len(ldf)} / 추세전환 {len(tdf)}")
         self.log(f"스캔 완료 — 주도주 {len(ldf)}종목, 추세전환 {len(tdf)}종목")
+        self._alert(bdf)
+
+    def _alert(self, bdf):
+        if bdf.empty:
+            return
+        now = bdf[bdf["action"] == buypoint.BUY_NOW]
+        watch = bdf[bdf["bp_status"] == "피벗 근접"]
+        if not now.empty:
+            lines = [f"• [{r.market}] {r['name']} ({r.code})  현재가 {fmt('price', r.price, r.market)}"
+                     f"  → 손절 {fmt('stop', r.stop, r.market)} / 목표 {fmt('target', r.target, r.market)}"
+                     for _, r in now.iterrows()]
+            messagebox.showinfo("🟢 지금 매수!", "지금 매수 조건을 모두 충족한 종목\n\n" + "\n".join(lines)
+                                + "\n\n※ 매수 후 손절가 이탈 시 반드시 손절하세요.")
+        else:
+            blocked = bdf[bdf["bp_status"] == "매수 구간"]
+            msg = "지금 매수 조건을 모두 충족한 종목이 없습니다.\n"
+            if not blocked.empty:
+                msg += (f"\n종목은 매수 구간이지만 시장이 약해 보류: {len(blocked)}종목"
+                        f" ({', '.join(blocked['name'].head(5))})")
+            if not watch.empty:
+                msg += (f"\n피벗 근접(돌파 감시): {len(watch)}종목"
+                        f" ({', '.join(watch['name'].head(5))})")
+            messagebox.showinfo("매수 시점 결과", msg)
 
     def save_csv(self):
-        if self.results["leaders"].empty and self.results["turn"].empty:
+        if all(d.empty for d in self.results.values()):
             messagebox.showinfo("알림", "먼저 스캔을 실행하세요.")
             return
         d = filedialog.askdirectory(title="CSV 저장 폴더 선택")
         if not d:
             return
         stamp = dt.datetime.now().strftime("%Y%m%d_%H%M")
-        for key, name in (("leaders", "주도주"), ("turn", "추세전환")):
+        for key, name in (("buy", "매수시점"), ("leaders", "주도주"), ("turn", "추세전환")):
             df = self.results[key]
             if not df.empty:
                 df.to_csv(os.path.join(d, f"canslim_{name}_{stamp}.csv"), index=False, encoding="utf-8-sig")
@@ -277,7 +321,24 @@ class App(tk.Tk):
         messagebox.showinfo("CAN SLIM 기준", HELP)
 
 
-HELP = """[주도주 탭] 지금 CAN SLIM 조건을 충족하는 종목 (100점 만점)
+HELP = """[매수 시점 탭] 주도주·추세전환 후보의 매수 타이밍
+ 🟢 지금 매수! = 아래 3가지를 모두 충족
+   ① 5주 이상 바닥을 다진 베이스의 고점(피벗)을 최근 10일 안에 종가로 돌파
+   ② 현재가가 피벗 ~ +5% 이내 (그 이상은 추격 금지)
+   ③ 돌파일 거래량이 50일 평균의 1.4배 이상
+   + 시장(M)이 '상승 추세' 또는 '상승 전환 확인(팔로스루)'
+ 👀 피벗 근접 = 피벗 아래 5% 이내. 거래량 실린 돌파가 나오면 매수
+ 손절가 = 피벗 -7%, 1차 목표 = 피벗 +20%
+ ※ 장중에는 당일 거래량이 덜 집계되어 '거래량 부족'으로 나올 수 있으니
+   장 마감 무렵/마감 후 다시 확인하세요.
+
+[시장 방향(M)]
+ 상승 추세: 지수 > 50일선 > 200일선, 분배일 5일 이하
+ 반등 시도 n일째: 최저점 이후 첫 상승일부터 카운트
+ 상승 전환 확인(팔로스루): 반등 4일째 이후 +1.25%↑ & 거래량 증가
+ 조정/혼조: 200일선 위 / 하락 추세: 그 외
+
+[주도주 탭] 지금 CAN SLIM 조건을 충족하는 종목 (100점 만점)
  C 분기 EPS 전년동기比 +25%↑ (20점)
  A 연간 EPS 성장률(3년 CAGR) +25%↑ (15점)
  N 52주 고점 -15% 이내 (15점)
