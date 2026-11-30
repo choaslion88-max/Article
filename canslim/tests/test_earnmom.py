@@ -146,3 +146,34 @@ def test_tracking_exit_outcome():
     df2 = pd.DataFrame({"Close": c2, "High": c2 * 1.01, "Low": c2 * 0.99}, index=idx)
     _, det2 = em.tracking(picks, {"A": df2}, {})
     assert det2.iloc[0]["손절·매도 결과"].startswith("손절")
+
+
+def test_fetch_failures_are_retried_and_flagged(monkeypatch):
+    calls = {}
+
+    def flaky(t, m):
+        calls[t] = calls.get(t, 0) + 1
+        if t == "BAD" or (t == "SLOW" and calls[t] == 1):
+            raise RuntimeError("Yahoo 응답 없음 (요청 제한·일시 차단 가능성)")
+        return {"ticker": t, "fy1_eps": 5.0}
+    logs = []
+    items = [{"ticker": t, "market": "US"} for t in ("OK", "SLOW", "BAD")]
+    out = em.fetch_all(items, retry_wait=0, fetch=flaky, log=logs.append)
+    assert "error" not in out["OK"] and "error" not in out["SLOW"] and out["BAD"]["error"]
+    assert calls["SLOW"] == 2 and any("최종 실패 1종목: BAD" in m for m in logs)
+    df = em.apply_rules([{**base(ticker="BAD"), "error": "x", "score": 0}, {**base(ticker="OK"), "score": 50}])
+    assert df.set_index("ticker").loc["BAD", "fetch_failed"] and not df.set_index("ticker").loc["OK", "fetch_failed"]
+
+
+def test_rate_limited_empty_response_raises(monkeypatch):
+    import types, sys as _sys
+    empty = pd.DataFrame()
+
+    class T:
+        def __init__(self, t):
+            self.eps_trend = empty; self.eps_revisions = empty; self.earnings_estimate = empty
+            self.earnings_history = empty; self.info = {}
+    monkeypatch.setitem(_sys.modules, "yfinance", types.SimpleNamespace(Ticker=T))
+    monkeypatch.setattr(em.time, "sleep", lambda s: None)
+    r = em.fetch_one("DELL", "US")
+    assert "요청 제한" in r["error"]                       # 조용히 '데이터 없음'으로 넘어가지 않음

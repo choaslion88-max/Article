@@ -57,10 +57,13 @@ def _yahoo_frames(ticker, retries=3):
             tr, rv, ee = tk.eps_trend, tk.eps_revisions, tk.earnings_estimate
             eh = tk.earnings_history
             info = tk.info or {}
+            # 전망치도 기본 정보도 비어 있으면 '데이터 없음'이 아니라 요청 제한·차단으로 본다
             empty = (tr is None or tr.empty or "current" not in tr.columns) and len(info) <= 2
-            if empty and k < retries - 1:          # 요청 제한(429)일 가능성 → 잠시 뒤 재시도
-                time.sleep(2 + 3 * k)
-                continue
+            if empty:
+                if k < retries - 1:
+                    time.sleep(2 + 3 * k)
+                    continue
+                raise RuntimeError("Yahoo 응답 없음 (요청 제한·일시 차단 가능성)")
             return tk, tr, rv, ee, eh, info
         except Exception as e:  # noqa: BLE001
             last_err = e
@@ -129,10 +132,10 @@ def fetch_one(ticker: str, market: str):
     return rec
 
 
-def fetch_all(items: list[dict], workers=6, progress=None, log=print):
-    out = {}
+def _fetch_pass(items, workers, progress, out, fetch=None):
+    fetch = fetch or fetch_one
     with ThreadPoolExecutor(max_workers=workers) as ex:
-        futs = {ex.submit(fetch_one, u["ticker"], u["market"]): u["ticker"] for u in items}
+        futs = {ex.submit(fetch, u["ticker"], u["market"]): u["ticker"] for u in items}
         for i, f in enumerate(as_completed(futs), 1):
             t = futs[f]
             try:
@@ -141,9 +144,21 @@ def fetch_all(items: list[dict], workers=6, progress=None, log=print):
                 out[t] = {"ticker": t, "error": str(e)[:80]}
             if progress:
                 progress(i, len(futs))
-    nerr = sum(1 for r in out.values() if r.get("error"))
-    if nerr:
-        log(f"  전망치 조회 실패 {nerr}종목 (요청 제한·데이터 없음)")
+
+
+def fetch_all(items: list[dict], workers=6, progress=None, log=print, retry_wait=15, fetch=None):
+    """전체 조회 → 실패 종목만 잠시 쉬었다가 천천히(동시 2개) 한 번 더 조회.
+    그래도 실패한 종목은 결과에서 '조회 실패'로 표시된다 (조용히 빠지지 않게)."""
+    out = {}
+    _fetch_pass(items, workers, progress, out, fetch)
+    failed = [u for u in items if out.get(u["ticker"], {}).get("error")]
+    if failed:
+        log(f"  전망치 조회 실패 {len(failed)}종목 → {retry_wait}초 뒤 천천히 다시 조회")
+        time.sleep(retry_wait)
+        _fetch_pass(failed, 2, None, out, fetch)
+        still = [u["ticker"] for u in failed if out.get(u["ticker"], {}).get("error")]
+        log(f"  재조회 성공 {len(failed) - len(still)}종목, 최종 실패 {len(still)}종목"
+            + (f": {', '.join(still[:15])}{' …' if len(still) > 15 else ''}" if still else ""))
     return out
 
 
@@ -246,6 +261,7 @@ def apply_rules(rows: list[dict], aaii: dict | None = None, trend: dict | None =
         r["trend_ok"], r["trend_fail"] = t_ok, ", ".join(t_fails)
         r["trend_on"] = bool((trend or {}).get("trend_on"))
         r["final_pass"] = ok and t_ok
+        r["fetch_failed"] = bool(r.get("error"))
         r["covered"] = not _missing(r.get("analysts")) and r["analysts"] >= aaii["min_analysts"]
         r["rank_ok"] = r["covered"] and t_ok
         out.append(r)
@@ -414,6 +430,9 @@ def run_scan(universe: list[dict], *, aaii: dict | None = None, trend: dict | No
     df = apply_rules(out, aaii, trend)
     if (trend or {}).get("trend_on") and not df.empty:
         log(f"주가 추세 조건 적용: AAII 충족 {int(df['aaii_pass'].sum())} → 추세까지 충족 {int(df['final_pass'].sum())}종목")
+    nf = int(df["fetch_failed"].sum()) if not df.empty else 0
+    if nf:
+        log(f"⚠ 전망치를 받지 못한 {nf}종목은 조건 판정에서 빠졌습니다 ('전체 결과' 탭의 '조회 오류' 칸) — 잠시 뒤 다시 스캔하세요")
     log(f"완료: AAII 조건 충족 {int(df['aaii_pass'].sum()) if not df.empty else 0}종목, "
         f"커버리지(애널리스트 {(aaii or AAII_DEFAULT).get('min_analysts', 5)}명↑) {int(df['covered'].sum()) if not df.empty else 0}종목")
     return df, prices

@@ -291,6 +291,7 @@ class App(tk.Tk):
         tree.tag_configure("kr", background="#fff8f0")
         tree.tag_configure("us", background="#f0f6ff")
         tree.tag_configure("pos", foreground="#c0392b")
+        tree.tag_configure("fail", background="#fdebd0")
         tree.tag_configure("neg", foreground="#2471a3")
         tree.bind("<Double-1>", lambda e, t=tree: self._chart(t))
         tree.bind("<Button-3>", lambda e, t=tree: self._popup(e, t))
@@ -322,7 +323,7 @@ class App(tk.Tk):
         for i, r in df.iterrows():
             row = r.to_dict()
             vals = [fmt(k, row) for k, _, _ in tree.cols]
-            tag = tagfn(row) if tagfn else ("pass" if row.get("final_pass") else
+            tag = tagfn(row) if tagfn else ("pass" if row.get("final_pass") else "fail" if row.get("fetch_failed") else
                                             "us" if row.get("market") == "US" else "kr")
             iid = f"r{i}"
             tree.insert("", "end", iid=iid, values=vals, tags=(tag,))
@@ -482,14 +483,22 @@ class App(tk.Tk):
             self._fill(self.t_val, val, tagfn=lambda r: "pos" if (r.get("초과수익") or 0) > 0 else "neg")
         n_aaii = int(df["aaii_pass"].sum()) if not df.empty else 0
         on = bool(df["trend_on"].any()) if not df.empty else False
+        nf = int(df["fetch_failed"].sum()) if (not df.empty and "fetch_failed" in df) else 0
         self._idle(f"완료: AAII 충족 {n_aaii}" + (f" → 추세까지 {len(passed)}" if on else "")
-                   + f" / 순위 대상 {int(df['rank_ok'].sum()) if not df.empty else 0}")
+                   + f" / 순위 대상 {int(df['rank_ok'].sum()) if not df.empty else 0}" + (f" / ⚠ 조회 실패 {nf}" if nf else ""))
         self.nb.select(0)
         msg = (f"AAII 5% 상향 조건 충족: {n_aaii}종목" + (f" → 주가 추세 조건까지 충족: {len(passed)}종목" if on else ""))
         if len(passed):
             msg += "\n\n" + "\n".join(f"• [{r['market']}] {r['name']} ({r['code']})  점수 {r['score']:.0f}  "
                                        f"올해 {fmt('fy1_rev30', r)} / 내년 {fmt('fy2_rev30', r)}"
                                        for r in passed.head(15).to_dict("records"))
+        nf = int(df["fetch_failed"].sum()) if (not df.empty and "fetch_failed" in df) else 0
+        if nf:
+            fails = ", ".join(str(x) for x in df[df["fetch_failed"]]["name"].head(10))
+            msg += (f"\n\n⚠ Yahoo 요청 제한 등으로 전망치를 받지 못한 종목 {nf}개는 판정에서 빠졌습니다"
+                    f" ({fails}{' …' if nf > 10 else ''}). 몇 분 뒤 다시 스캔하면 대부분 해결됩니다.")
+        if on:
+            msg += "\n\n📈 주가 추세 조건이 켜져 있어 200일선 아래·RS 미달 종목은 목록에서 빠집니다 (상단 체크 해제 시 표시)."
         msg += "\n\n※ 조건 충족 = 시장의 이익 기대가 빠르게 높아진 종목. 매수 시점·주가 추세는 별도로 확인하세요."
         messagebox.showinfo("스캔 결과", msg)
 
