@@ -118,3 +118,31 @@ def test_validate_trend_groups():
     good = v60.loc["  └ AAII형 + 그때 추세 조건(200일선 위·RS 70↑)"]
     bad = v60.loc["  └ AAII형 중 그때 추세 조건 미달"]
     assert good["초과수익"] > 0 > bad["초과수익"]
+
+
+def test_exit_plan():
+    r = base(atr_pct=0.02, target_mean=130.0, target_n=10, ma50=105.0,
+             fy1_eps_7d=5.6, fy2_eps_7d=6.6, fy1_down30=1)
+    x = em.exit_plan(r)
+    assert abs(x["stop"] - 95.0) < 1e-9 and x["stop_pct"] == -0.05          # 2×2%=4% → 최소 5%
+    assert abs(x["target1"] - 120.0) < 1e-9 and x["target_analyst"] == 130.0 and abs(x["rr"] - 4.0) < 1e-9
+    assert "올해 전망 7일 하향" in x["sell_watch"] and "30일 하향 1건" in x["sell_watch"] and "50일선 아래" in x["sell_watch"]
+    assert abs(em.exit_plan(base(atr_pct=0.08))["stop_pct"] + 0.10) < 1e-9  # 2×8%=16% → 최대 10%
+    assert abs(em.exit_plan(base(atr_pct=0.035))["stop_pct"] + 0.07) < 1e-9
+    assert em.exit_plan(base(atr_pct=0.03, target_mean=200.0, target_n=2))["target_analyst"] is None  # 의견 부족
+    ok = em.exit_plan(base(atr_pct=0.03, ma50=90.0, fy1_eps_7d=5.5, fy2_eps_7d=6.6))
+    assert ok["sell_watch"] == "이상 없음"
+
+
+def test_tracking_exit_outcome():
+    idx = pd.bdate_range(end="2026-11-30", periods=30)
+    c = np.r_[np.full(5, 100.0), np.linspace(100, 125, 25)]
+    df = pd.DataFrame({"Close": c, "High": c * 1.01, "Low": c * 0.99}, index=idx)
+    picks = pd.DataFrame([{"ticker": "A", "name": "A", "market": "US", "price": 100.0, "score": 80, "list": "x",
+                           "date": str(idx[0].date()), "stop": 93.0, "target1": 120.0}])
+    _, det = em.tracking(picks, {"A": df}, {})
+    assert det.iloc[0]["손절·매도 결과"].startswith("1차 매도")
+    c2 = np.r_[np.full(5, 100.0), np.linspace(100, 85, 25)]
+    df2 = pd.DataFrame({"Close": c2, "High": c2 * 1.01, "Low": c2 * 0.99}, index=idx)
+    _, det2 = em.tracking(picks, {"A": df2}, {})
+    assert det2.iloc[0]["손절·매도 결과"].startswith("손절")

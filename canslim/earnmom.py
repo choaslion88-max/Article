@@ -103,6 +103,8 @@ def fetch_one(ticker: str, market: str):
                         ("totalDebt", "debt")):
         rec[k_out] = _num(info.get(k_in))
     rec["sector"] = info.get("sector")
+    rec["target_mean"] = _num(info.get("targetMeanPrice"))
+    rec["target_n"] = _num(info.get("numberOfAnalystOpinions"))
     rec["yname"] = info.get("shortName") or info.get("longName")
     # 실제 분기 EPS 성장 (C 와 같은 기준: EPS 만, 흑자전환은 증가율로 보지 않음)
     if market != "US":
@@ -321,6 +323,43 @@ def score(r: dict, min_analysts=5):
 
 
 # ======================================================================
+# 손절·매도 가격 추천
+# ======================================================================
+STOP_ATR_MULT = 2.0              # 손절폭 = 2 × ATR(14) ...
+STOP_MIN, STOP_MAX = 0.05, 0.10  # ... 단 -5% ~ -10% 사이로 제한
+TARGET1 = 0.20                   # 1차 매도(익절) +20%
+
+
+def exit_plan(r: dict):
+    """현재가에 산다고 가정한 손절가·매도가와 보유 시 점검 신호."""
+    price = r.get("price")
+    if _missing(price) or price <= 0:
+        return {}
+    atr = r.get("atr_pct")
+    sp = STOP_MAX if _missing(atr) else min(max(STOP_ATR_MULT * atr, STOP_MIN), STOP_MAX)
+    stop = price * (1 - sp)
+    t1 = price * (1 + TARGET1)
+    tm = r.get("target_mean")
+    t_an = tm if not _missing(tm) and (r.get("target_n") or 0) >= 3 else None
+    warn = []
+    for tag, lab in (("fy1", "올해"), ("fy2", "내년")):
+        e, e7 = r.get(f"{tag}_eps"), r.get(f"{tag}_eps_7d")
+        if not _missing(e) and not _missing(e7) and e7 > 0 and e < e7 * 0.999:
+            warn.append(f"{lab} 전망 7일 하향")
+    dn = r.get("down30")
+    if not _missing(dn) and dn > 0:
+        warn.append(f"30일 하향 {int(dn)}건")
+    ma50 = r.get("ma50")
+    if not _missing(ma50) and price < ma50:
+        warn.append("50일선 아래")
+    if t_an is not None and t_an <= price:
+        warn.append("애널리스트 목표가 도달")
+    return {"entry": price, "stop": stop, "stop_pct": -sp, "target1": t1, "target_analyst": t_an,
+            "upside_analyst": (t_an / price - 1) if t_an else None, "rr": TARGET1 / sp,
+            "sell_watch": ", ".join(warn) if warn else "이상 없음"}
+
+
+# ======================================================================
 # 스캔
 # ======================================================================
 def run_scan(universe: list[dict], *, aaii: dict | None = None, trend: dict | None = None, log=print,
@@ -348,6 +387,11 @@ def run_scan(universe: list[dict], *, aaii: dict | None = None, trend: dict | No
             r["above_200"] = bool(c.iloc[-1] > c.rolling(200).mean().iloc[-1]) if len(c) >= 200 else None
             r["above_50"] = bool(c.iloc[-1] > c.rolling(50).mean().iloc[-1]) if len(c) >= 50 else None
             r["data_date"] = str(df.index[-1])[:10]
+            r["ma50"] = float(c.iloc[-50:].mean()) if len(c) >= 50 else None
+            if {"High", "Low"} <= set(df.columns) and len(c) > 15:
+                h, lo = df["High"].astype(float), df["Low"].astype(float)
+                tr = pd.concat([h - lo, (h - c.shift()).abs(), (lo - c.shift()).abs()], axis=1).max(axis=1)
+                r["atr_pct"] = float(tr.iloc[-14:].mean() / c.iloc[-1])
         rows.append(r)
     for grp in ("KR", "US"):
         sub = [r for r in rows if (r["market"] == "US") == (grp == "US") and not _missing(r.get("rs_raw"))]
@@ -365,6 +409,7 @@ def run_scan(universe: list[dict], *, aaii: dict | None = None, trend: dict | No
         total, pts, detail = score(r)
         r["score"], r["score_detail"] = total, detail
         r.update({f"pt_{k}": v for k, v in pts.items()})
+        r.update(exit_plan(r))
         out.append(r)
     df = apply_rules(out, aaii, trend)
     if (trend or {}).get("trend_on") and not df.empty:
@@ -490,7 +535,8 @@ def record_picks(res: pd.DataFrame, top_n=30, when: dt.datetime | None = None):
                        cov.head(top_n).assign(list=f"점수 상위 {top_n}{tag}")])
     if picks.empty:
         return 0
-    rec = picks[["ticker", "name", "market", "price", "score", "list"]].assign(date=when.strftime("%Y-%m-%d"))
+    cols = [c for c in ("ticker", "name", "market", "price", "score", "list", "stop", "target1") if c in picks]
+    rec = picks[cols].assign(date=when.strftime("%Y-%m-%d"))
     path = os.path.join(data_dir(), "picks.csv")
     old = pd.read_csv(path) if os.path.exists(path) else pd.DataFrame()
     allp = pd.concat([old, rec], ignore_index=True).drop_duplicates(["date", "ticker", "list"], keep="last")
@@ -501,6 +547,20 @@ def record_picks(res: pd.DataFrame, top_n=30, when: dt.datetime | None = None):
 def load_picks():
     path = os.path.join(data_dir(), "picks.csv")
     return pd.read_csv(path) if os.path.exists(path) else pd.DataFrame()
+
+
+def _exit_outcome(df, p):
+    """선정 다음 날부터 손절가·1차 매도가 중 먼저 닿은 쪽 (같은 날 둘 다면 보수적으로 손절)."""
+    stop, tgt = getattr(p, "stop", None), getattr(p, "target1", None)
+    if _missing(stop) or _missing(tgt) or "Low" not in df or "High" not in df:
+        return "-"
+    path = df[df.index > pd.Timestamp(p.date)]
+    for d, row in path.iterrows():
+        if row["Low"] <= stop:
+            return f"손절 ({d:%m-%d}, {stop / p.price - 1:+.1%})"
+        if row["High"] >= tgt:
+            return f"1차 매도 ({d:%m-%d}, {tgt / p.price - 1:+.1%})"
+    return "보유 중"
 
 
 def tracking(picks: pd.DataFrame, prices: dict, bench: dict):
@@ -521,9 +581,11 @@ def tracking(picks: pd.DataFrame, prices: dict, bench: dict):
             b0 = c.asof(pd.Timestamp(p.date))
             bret = float(c.iloc[-1] / b0 - 1) if not _missing(b0) and b0 > 0 else None
         ret = now / p.price - 1
+        outcome = _exit_outcome(df, p)
         rows.append({"선정일": p.date, "목록": p.list, "ticker": p.ticker, "name": p.name, "market": p.market,
                      "선정가": p.price, "현재가": now, "수익률": ret, "같은기간 지수": bret,
-                     "초과수익": None if bret is None else ret - bret})
+                     "초과수익": None if bret is None else ret - bret,
+                     "손절가": getattr(p, "stop", None), "1차 매도가": getattr(p, "target1", None), "손절·매도 결과": outcome})
     det = pd.DataFrame(rows)
     if det.empty:
         return det, det

@@ -24,7 +24,9 @@ FONT = ("Malgun Gothic", 10) if IS_WIN else ("TkDefaultFont", 10)
 
 AAII_COLS = [
     ("market", "시장", 65), ("code", "코드", 80), ("name", "종목명", 170), ("price", "현재가", 90),
-    ("score", "모멘텀 점수", 85), ("trend_txt", "주가 추세", 150), ("fy1_rev30", "올해 EPS 전망 30일 변화", 150),
+    ("score", "모멘텀 점수", 85), ("stop", "손절가", 90), ("stop_pct", "손절폭", 65), ("target1", "1차 매도가(+20%)", 115),
+    ("target_analyst", "애널리스트 목표가", 115), ("upside_analyst", "목표가 여력", 85), ("rr", "손익비", 60),
+    ("sell_watch", "보유 시 점검", 200), ("trend_txt", "주가 추세", 150), ("fy1_rev30", "올해 EPS 전망 30일 변화", 150),
     ("fy2_rev30", "내년 EPS 전망 30일 변화", 150),
     ("analysts_txt", "애널리스트(올해/내년)", 130), ("updown", "30일 상향/하향", 105),
     ("surprise_last", "최근 서프라이즈", 105), ("q_growth", "분기EPS%", 80), ("rs", "RS", 45),
@@ -33,7 +35,9 @@ AAII_COLS = [
 ]
 RANK_COLS = [
     ("rank", "순위", 45), ("market", "시장", 65), ("code", "코드", 80), ("name", "종목명", 170),
-    ("price", "현재가", 90), ("score", "모멘텀 점수", 85), ("score_detail", "점수 내역", 330),
+    ("price", "현재가", 90), ("score", "모멘텀 점수", 85), ("stop", "손절가", 90), ("stop_pct", "손절폭", 65), ("target1", "1차 매도가(+20%)", 115),
+    ("target_analyst", "애널리스트 목표가", 115), ("upside_analyst", "목표가 여력", 85), ("rr", "손익비", 60),
+    ("sell_watch", "보유 시 점검", 200), ("score_detail", "점수 내역", 330),
     ("aaii_txt", "AAII 5% 조건", 220), ("trend_txt", "주가 추세", 150), ("fy1_rev30", "올해 전망 30일", 100), ("fy2_rev30", "내년 전망 30일", 100),
     ("analysts_txt", "애널리스트(올해/내년)", 130), ("updown", "30일 상향/하향", 105),
     ("surprise_last", "최근 서프라이즈", 105), ("surprise_beats", "4분기 상회", 75), ("q_growth", "분기EPS%", 80),
@@ -59,9 +63,10 @@ TRK_SUM_COLS = [
 TRK_DET_COLS = [
     ("선정일", "선정일", 95), ("목록", "목록", 130), ("market", "시장", 65), ("ticker", "티커", 90),
     ("name", "종목명", 170), ("선정가", "선정가", 90), ("현재가", "현재가", 90), ("수익률", "수익률", 80),
-    ("같은기간 지수", "같은 기간 지수", 110), ("초과수익", "초과수익", 85),
+    ("같은기간 지수", "같은 기간 지수", 110), ("초과수익", "초과수익", 85), ("손절가", "손절가", 90),
+    ("1차 매도가", "1차 매도가", 90), ("손절·매도 결과", "손절·매도 결과(선정 후 먼저 닿은 쪽)", 230),
 ]
-PCT = {"fy1_rev30", "fy2_rev30", "surprise_last", "q_growth", "q_growth_prev", "from_high", "ret_1m",
+PCT = {"stop_pct", "upside_analyst", "fy1_rev30", "fy2_rev30", "surprise_last", "q_growth", "q_growth_prev", "from_high", "ret_1m",
        "이후 평균 수익률", "유니버스 평균", "초과수익", "승률(유니버스 평균 초과)", "평균수익률", "같은기간지수",
        "평균초과수익", "지수초과비율", "수익률", "같은 기간 지수", "같은기간 지수"}
 
@@ -85,10 +90,12 @@ def fmt(key, row):
         if key in ("승률(유니버스 평균 초과)", "지수초과비율"):
             return f"{v * 100:.0f}%"
         return f"{v * 100:+.{dec}f}%"
-    if key in ("price", "선정가", "현재가"):
+    if key in ("price", "선정가", "현재가", "stop", "target1", "target_analyst", "손절가", "1차 매도가"):
         return f"{v:,.0f}" if mk != "US" and v >= 1000 else f"{v:,.2f}"
     if key in ("peg", "fwd_pe_calc"):
         return f"{v:.2f}" if key == "peg" else f"{v:.1f}"
+    if key == "rr":
+        return f"{v:.1f} : 1"
     if key == "de_ratio":
         return f"{v:.0f}%"
     if key in ("rs", "rank", "surprise_beats", "종목수", "종목 수"):
@@ -270,7 +277,7 @@ class App(tk.Tk):
         for key, title, w in cols:
             tree.heading(key, text=title, command=lambda k=key, t=tree: self._sort(t, k, False))
             anchor = "w" if key in ("name", "score_detail", "aaii_txt", "aaii_fail", "그룹", "sector", "error",
-                                    "trend_txt") else "center"
+                                    "trend_txt", "sell_watch", "손절·매도 결과") else "center"
             tree.column(key, width=w, minwidth=40, anchor=anchor, stretch=False)
         ys = ttk.Scrollbar(frame, orient="vertical", command=tree.yview)
         xs = ttk.Scrollbar(frame, orient="horizontal", command=tree.xview)
@@ -365,7 +372,10 @@ class App(tk.Tk):
             mk = r.get("market")
             title = (f"{r.get('name', t)} ({t}) — 모멘텀 {fmt('score', r)}점 · 올해 전망 {fmt('fy1_rev30', r)}"
                      f" · 내년 전망 {fmt('fy2_rev30', r)} (30일)")
-            chart.open_window(self, df, {"title": title}, self.bench.get("US" if mk == "US" else mk))
+            sp = r.get("stop_pct")
+            info = {"title": title, "stop": r.get("stop"), "target": r.get("target1"), "entry_basis": "현재가",
+                    "stop_label": None if _nan(sp) else f"{sp * 100:.0f}%"}
+            chart.open_window(self, df, info, self.bench.get("US" if mk == "US" else mk))
         except Exception:  # noqa: BLE001
             messagebox.showerror("차트 오류", traceback.format_exc())
 
@@ -561,6 +571,16 @@ HELP = """[✅ AAII 5% 상향 — 미국개인투자자협회(AAII) '실적 전�
  켜면 'AAII 5% 상향' 목록과 '점수 순위' 모두에 추가로 적용: 주가 > 200일선(선택), RS 등급 ≥ 지정값(기본 70)
  전망치가 올라도 주가가 무너지고 있는 종목(시장이 그 기대를 믿지 않거나 다른 악재가 있는 경우)을 거르기 위한 옵션.
  '조건 다시 적용'으로 재조회 없이 켜고 끌 수 있음. 간이 검증 탭에 '그때 추세 조건까지 걸었다면'의 결과도 표시.
+
+[💰 손절가·매도가 추천] (현재가에 산다고 가정)
+ 손절가 = 현재가 − 2×ATR(최근 14일 평균 하루 변동폭), 단 손절폭은 -5% ~ -10% 사이로 제한
+   (변동이 작은 종목은 -5%, 큰 종목도 최대 -10% — 오닐의 7~8% 손절 원칙을 변동성에 맞춰 조정)
+ 1차 매도가 = 현재가 +20% (오닐식 익절: 20~25%에서 일부·전부 차익 실현)
+ 애널리스트 목표가 = 평균 목표주가(의견 3개 이상일 때), '목표가 여력' = 현재가 대비 남은 상승 폭 (참고용)
+ 손익비 = 1차 매도 수익(20%) ÷ 손절폭
+ 보유 시 점검 — 이 전략의 매도 신호: '올해/내년 전망 7일 하향'(전망치가 꺾이기 시작), '30일 하향 n건',
+   '50일선 아래', '애널리스트 목표가 도달'. AAII 방식은 매달 조건을 다시 확인해 탈락 종목을 교체합니다.
+ 추적 탭: 선정 이후 실제로 손절가·1차 매도가 중 어디에 먼저 닿았는지 표시 (같은 날 둘 다면 손절로 봄)
 
 [🏆 실적 모멘텀 점수 (100점)]
  전망치 상향 30 : 올해·내년 전망 30일 변화율 각 10점(+5%에서 만점, 비례) + 하향 0건 5 + 상향 애널리스트 비율 5(50%에서 만점)

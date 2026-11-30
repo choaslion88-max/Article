@@ -96,7 +96,7 @@ def draw(fig: Figure, df: pd.DataFrame, info: dict, bench: pd.DataFrame | None =
             ax.annotate("돌파일", (xb, piv), xytext=(4, -14), textcoords="offset points", fontsize=7, color="#1e8449")
     basis = info.get("entry_basis") or "매수가"
     if info.get("stop"):
-        ax.axhline(info["stop"], color="#c0392b", ls="--", lw=1, label=f"손절 {fmtp(info['stop'])} ({basis} -7%)")
+        ax.axhline(info["stop"], color="#c0392b", ls="--", lw=1, label=f"손절 {fmtp(info['stop'])} ({basis} {info.get('stop_label') or '-7%'})")
     if info.get("target"):
         ax.axhline(info["target"], color="#8e44ad", ls=":", lw=1, label=f"1차 목표 {fmtp(info['target'])} (+20%)")
     if info.get("buy_price"):
