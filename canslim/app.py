@@ -915,7 +915,10 @@ def selftest():
     """빌드된 exe 가 실제 Windows 에서 뜨는지 CI 에서 확인 (창 생성 → 차트 그리기 → 종료)."""
     import numpy as np
     try:
-        import backtest, chart, krfin  # noqa: F401,E401
+        import backtest
+        import chart
+        import krfin
+        assert backtest.find_trades and krfin.fundamentals_kr   # 번들에 포함됐는지 확인
         from matplotlib.figure import Figure
         idx = pd.bdate_range(end="2026-11-27", periods=300)
         c = np.linspace(100, 150, 300)
