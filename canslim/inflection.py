@@ -73,23 +73,25 @@ def _lin(x, full):
 # 1) 데이터 수집
 # ======================================================================
 def _yahoo(ticker, retries=3):
-    import yfinance as yf
+    """반환 (eps_trend, eps_revisions, earnings_estimate, revenue_estimate, info, earnings_history).
+    저장해 둔 부분은 재사용(ydata): 전망치 6시간, 기업 정보·실적 이력은 새 분기 실적이 나올 때까지."""
+    import ydata
     last = None
     for k in range(retries):
         try:
-            tk = yf.Ticker(ticker)
-            tr, rv, ee, re_ = tk.eps_trend, tk.eps_revisions, tk.earnings_estimate, tk.revenue_estimate
-            info = tk.info or {}
-            try:
-                eh = tk.earnings_history
-            except Exception:  # noqa: BLE001
-                eh = None
-            if (tr is None or tr.empty or "current" not in tr.columns) and len(info) <= 2:
+            lz = ydata.Lazy(ticker)
+            tv = ydata.trend(ticker, lz)
+            info = ydata.info(ticker, lz) or {}
+            tr = tv.get("tr")
+            no_trend = tr is None or tr.empty or "current" not in tr.columns
+            if no_trend and len(info) <= 2:
                 if k < retries - 1:
                     time.sleep(2 + 3 * k)
                     continue
                 raise RuntimeError("Yahoo 응답 없음 (요청 제한·일시 차단 가능성)")
-            return tr, rv, ee, re_, info, eh
+            if no_trend:
+                ydata.remember_empty_trend(ticker, tv)
+            return tr, tv.get("rv"), tv.get("ee"), tv.get("re"), info, ydata.history(ticker, lz)
         except Exception as e:  # noqa: BLE001
             last = e
             time.sleep(2 + 3 * k)

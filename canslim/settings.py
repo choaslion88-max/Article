@@ -8,6 +8,7 @@ DEFAULTS = {
     "kr": True, "us": True, "kr_n": "500", "ndx": True, "top": "30",
     "monitor_min": "5", "bt_period": "5y", "bt_entry": "다음날 시가", "bt_costs": True,
     "rally_mode": "close",
+    "use_cache": True,  # 저장 데이터 재사용 (datacache)
     "watchlist": [],   # [{ticker, code, name, market}]
 }
 

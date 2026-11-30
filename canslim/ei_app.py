@@ -15,6 +15,7 @@ from tkinter import ttk, messagebox, filedialog
 import pandas as pd
 
 import catalyst as cat
+import datacache
 import inflection as ei
 import screener
 import universe
@@ -188,6 +189,7 @@ class App(tk.Tk):
         self.var_disc = tk.BooleanVar(value=c["discover"])
         ttk.Checkbutton(row2, text="📡 이벤트 먼저 찾기 — 최근 공시(SEC 전문 검색)·증권사 리포트 제목에서 촉매 문구가 나온 종목도 조사 (유니버스 밖 포함)",
                         variable=self.var_disc).pack(side="left")
+        self.var_cache = datacache.tk_controls(row2, c.get("use_cache", True), self.log)
         self.ai_lbl = ttk.Label(row2, foreground="#6c3483")
         self.ai_lbl.pack(side="left", padx=12)
         self._ai_label()
@@ -630,6 +632,7 @@ class App(tk.Tk):
             snap = ei.save_snapshot(res)
             n = ei.record_picks(res)
             log(f"스냅샷 저장: {snap} · 추적 목록 {n}건 기록")
+            datacache.finish_log(log)
             self.q.put(("done", res))
         except Exception:  # noqa: BLE001
             self.q.put(("error", traceback.format_exc()))
@@ -717,7 +720,7 @@ class App(tk.Tk):
     def _collect(self):
         self.cfg.update(kr=self.var_kr.get(), us=self.var_us.get(), kr_n=self.var_kr_n.get(), ndx=self.var_ndx.get(),
                         mid=self.var_mid.get(), small=self.var_small.get(), top_n=self.var_topn.get(),
-                        discover=self.var_disc.get())
+                        discover=self.var_disc.get(), use_cache=self.var_cache.get())
         return self.cfg
 
     def _on_close(self):

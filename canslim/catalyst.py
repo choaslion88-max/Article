@@ -349,7 +349,24 @@ _sec_lock = threading.Lock()
 _sec_last = [0.0]
 
 
+def _sec_ttl(url):
+    """SEC 자료 재사용 기간: 제출된 공시 문서는 바뀌지 않으므로 180일, 목록·검색은 12시간, XBRL 수치는 하루."""
+    import datacache as dc
+    if "/Archives/edgar/data/" in url:
+        return 180 * dc.DAY
+    if "companyconcept" in url:
+        return dc.DAY
+    return 12 * dc.HOUR
+
+
 def _sec_get(url, ua, timeout=25, as_json=False):
+    """SEC 요청 (저장해 둔 것이 유효하면 재사용)."""
+    import datacache as dc
+    return dc.memo("sec", f"{int(as_json)}:{url}", lambda: _sec_get_raw(url, ua, timeout, as_json), _sec_ttl(url),
+                   keep=lambda v: v is not None and v != "")
+
+
+def _sec_get_raw(url, ua, timeout=25, as_json=False):
     """SEC 공정 접근 정책: 초당 10회 이하 + 연락처가 담긴 User-Agent."""
     for k in range(4):
         with _sec_lock:
@@ -529,8 +546,13 @@ def sec_discover(ua=None, days=45, queries=None, today=None, log=print):
 # 국장: DART · 네이버
 # ======================================================================
 def dart_list(name, days=180, today=None):
-    """DART 공시 검색(키 불필요) — 회사명 정확히 일치하는 공시만. 반환 [{date, title, rcpNo}]"""
+    """DART 공시 검색(키 불필요) — 회사명 정확히 일치하는 공시만. 반환 [{date, title, rcpNo}]. 12시간 재사용."""
+    import datacache as dc
     today = today or dt.date.today()
+    return dc.memo("dart", f"list:{name}:{days}:{today}", lambda: _dart_list_raw(name, days, today), 12 * dc.HOUR)
+
+
+def _dart_list_raw(name, days, today):
     data = {"currentPage": 1, "maxResults": 100, "maxLinks": 10, "sort": "date", "series": "desc",
             "textCrpNm": name, "startDate": (today - dt.timedelta(days=days)).strftime("%Y%m%d"),
             "endDate": today.strftime("%Y%m%d")}
@@ -553,6 +575,12 @@ def dart_list(name, days=180, today=None):
 
 
 def dart_text(rcp_no):
+    """공시 본문 — 제출된 공시는 바뀌지 않으므로 180일 재사용."""
+    import datacache as dc
+    return dc.memo("dart", f"text:{rcp_no}", lambda: _dart_text_raw(rcp_no), 180 * dc.DAY, keep=lambda v: bool(v))
+
+
+def _dart_text_raw(rcp_no):
     m = requests.get(f"https://dart.fss.or.kr/dsaf001/main.do?rcpNo={rcp_no}", headers=NAVER_H, timeout=15).text
     v = re.search(r'viewDoc\("(\d+)",\s*"(\d+)",\s*"(\d+)",\s*"(\d+)",\s*"(\d+)",\s*"(\w+)"', m)
     if not v:
@@ -662,8 +690,11 @@ def dart_evidence(name, today=None, max_contracts=6, log=None):
 
 
 def naver_research(code, days=150, today=None):
+    import datacache as dc
     today = today or dt.date.today()
-    js = requests.get(f"https://m.stock.naver.com/api/research/stock/{code}?pageSize=20", headers=NAVER_H, timeout=10).json()
+    js = dc.memo("research", f"{code}", lambda: requests.get(
+        f"https://m.stock.naver.com/api/research/stock/{code}?pageSize=20", headers=NAVER_H, timeout=10).json(),
+        12 * dc.HOUR, keep=lambda v: v is not None)
     out = []
     for x in js or []:
         try:
@@ -908,12 +939,21 @@ def _ai_context(row, docs, evidence, limit=24000):
 
 
 def ai_analyze(row, docs, evidence, *, api_key=None, model=None, today=None):
-    """Claude 로 촉매를 구조화해 추출. 반환 (근거 목록, 부정 신호 목록, 요약). 실패하면 예외."""
-    import anthropic
+    """Claude 로 촉매를 구조화해 추출. 반환 (근거 목록, 부정 신호 목록, 요약). 실패하면 예외.
+    같은 날 같은 자료·같은 모델이면 저장해 둔 분석을 재사용한다 (API 비용·시간 절약)."""
+    import hashlib
+    import datacache as dc
     today = today or dt.date.today()
-    client = anthropic.Anthropic(api_key=api_key) if api_key else anthropic.Anthropic()
     user = (f"오늘 날짜: {today.isoformat()}\n회사: {row.get('name')} ({row.get('ticker')}, {row.get('market')})\n"
             f"업종: {row.get('sector') or '-'} / {row.get('industry') or '-'}\n\n" + _ai_context(row, docs, evidence))
+    m = model or AI_MODEL_DEFAULT
+    key = hashlib.sha256(f"{m}\n{AI_SYSTEM}\n{user}".encode("utf-8")).hexdigest()
+    return dc.memo("ai", f"{row.get('ticker')}_{key[:24]}", lambda: _ai_call(user, api_key, model, today), dc.DAY)
+
+
+def _ai_call(user, api_key, model, today):
+    import anthropic
+    client = anthropic.Anthropic(api_key=api_key) if api_key else anthropic.Anthropic()
     kw = dict(model=model or AI_MODEL_DEFAULT, max_tokens=16000, system=AI_SYSTEM,
               messages=[{"role": "user", "content": user}],
               output_config={"effort": "medium", "format": {"type": "json_schema", "schema": AI_SCHEMA}})

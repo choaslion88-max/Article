@@ -49,22 +49,25 @@ def _missing(x):
 # 데이터 수집
 # ======================================================================
 def _yahoo_frames(ticker, retries=3):
-    import yfinance as yf
+    """반환 (Lazy, 전망치 묶음, 실적 발표 이력, 기업 정보). 저장해 둔 부분은 재사용(ydata)."""
+    import ydata
     last_err = None
     for k in range(retries):
         try:
-            tk = yf.Ticker(ticker)
-            tr, rv, ee = tk.eps_trend, tk.eps_revisions, tk.earnings_estimate
-            eh = tk.earnings_history
-            info = tk.info or {}
-            # 전망치도 기본 정보도 비어 있으면 '데이터 없음'이 아니라 요청 제한·차단으로 본다
-            empty = (tr is None or tr.empty or "current" not in tr.columns) and len(info) <= 2
-            if empty:
+            lz = ydata.Lazy(ticker)
+            tv = ydata.trend(ticker, lz)
+            info = ydata.info(ticker, lz) or {}
+            tr = tv.get("tr")
+            no_trend = tr is None or tr.empty or "current" not in tr.columns
+            # 전망치도 기본 정보도 비어 있으면 '데이터 없음'이 아니라 요청 제한·차단으로 본다 (저장하지 않음)
+            if no_trend and len(info) <= 2:
                 if k < retries - 1:
                     time.sleep(2 + 3 * k)
                     continue
                 raise RuntimeError("Yahoo 응답 없음 (요청 제한·일시 차단 가능성)")
-            return tk, tr, rv, ee, eh, info
+            if no_trend:
+                ydata.remember_empty_trend(ticker, tv)       # 애널리스트가 없는 종목 — '없음'도 잠시 저장
+            return lz, tv, ydata.history(ticker, lz), info
         except Exception as e:  # noqa: BLE001
             last_err = e
             time.sleep(2 + 3 * k)
@@ -72,22 +75,8 @@ def _yahoo_frames(ticker, retries=3):
 
 
 def _trend_end_dates(tk):
-    """Yahoo earningsTrend 원자료에서 기간별 회계연도 종료일 {'0y': '2026-12-31', '+1y': ...}.
-    yfinance 가 표로 바꾸면서 버리는 값이라 내부 캐시에서 읽는다 (추가 요청 없음). 못 구하면 {}."""
-    try:
-        an = getattr(tk, "_analysis", None)
-        et = getattr(an, "_earnings_trend", None)
-        if isinstance(et, dict):                       # yfinance 1.x: {methodology: module}
-            mod = et.get(None) if None in et else next(iter(et.values()), {})
-            trend = (mod or {}).get("trend", []) if isinstance(mod, dict) else []
-        elif isinstance(et, list):                     # yfinance 0.2.x: trend 목록
-            trend = et
-        else:
-            trend = []
-        return {it.get("period"): str(it.get("endDate"))[:10] for it in trend
-                if isinstance(it, dict) and it.get("endDate")}
-    except Exception:  # noqa: BLE001
-        return {}
+    import ydata
+    return ydata.trend_end_dates(tk)
 
 
 def _ts_date(x):
@@ -107,9 +96,11 @@ def fetch_one(ticker: str, market: str):
     import screener
     rec = {"ticker": ticker}
     try:
-        tk, tr, rv, ee, eh, info = _yahoo_frames(ticker)
+        lz, tv, eh, info = _yahoo_frames(ticker)
     except Exception as e:  # noqa: BLE001
         return {**rec, "error": str(e)}
+    import ydata
+    tr, rv, ee = tv.get("tr"), tv.get("rv"), tv.get("ee")
     for per, tag in (("0y", "fy1"), ("+1y", "fy2")):
         rec[f"{tag}_eps"] = _get(tr, per, "current")
         for lag, key in (("7daysAgo", "7d"), ("30daysAgo", "30d"), ("60daysAgo", "60d"), ("90daysAgo", "90d")):
@@ -121,7 +112,7 @@ def fetch_one(ticker: str, market: str):
         rec[f"{tag}_avg"] = _get(ee, per, "avg")                 # 컨센서스 표의 평균 (추세 표 'current'와 같아야 정상)
         rec[f"{tag}_year_ago"] = _get(ee, per, "yearAgoEps")     # 그 회계연도의 1년 전 실적
     # 전망치 검증용: 회계연도 종료일, 직전 회계연도 말·최근 분기, 통화
-    ends = _trend_end_dates(tk)
+    ends = tv.get("ends") or {}
     rec["fy1_end"], rec["fy2_end"] = ends.get("0y"), ends.get("+1y")
     rec["last_fye"], rec["mrq"] = _ts_date(info.get("lastFiscalYearEnd")), _ts_date(info.get("mostRecentQuarter"))
     ccy = None
@@ -156,18 +147,18 @@ def fetch_one(ticker: str, market: str):
     rec["yname"] = info.get("shortName") or info.get("longName")
     # 실제 분기 EPS 성장 (C 와 같은 기준: EPS 만, 흑자전환은 증가율로 보지 않음)
     if market != "US":
-        k = krfin.fundamentals_kr(ticker[:6])
+        k = krfin.fundamentals_kr(ticker[:6], flows=False)               # 수급(외국인·기관)은 이 전략에 안 씀
         for f in ("q_growth", "q_eps_note", "q_growth_prev", "a_growth", "a_eps_note", "per_hist", "eps_last_fy"):
             rec[f] = k.get(f)
         rec["eps_src"] = "네이버"
     else:
         try:
-            q = screener._stmt_row(tk.quarterly_income_stmt, screener.EPS_KEYS)
+            q = screener._stmt_row(ydata.q_income(ticker, lz), screener.EPS_KEYS)
             if q is not None and len(q) >= 5:
                 rec["q_growth"], rec["q_eps_note"] = krfin.growth_note(float(q.iloc[-1]), float(q.iloc[-5]))
             if q is not None and len(q) >= 6:
                 rec["q_growth_prev"] = krfin.growth_note(float(q.iloc[-2]), float(q.iloc[-6]))[0]
-            a = screener._stmt_row(tk.income_stmt, screener.EPS_KEYS)
+            a = screener._stmt_row(ydata.a_income(ticker, lz), screener.EPS_KEYS)
             if a is not None:
                 vals = [float(x) for x in a.values]
                 rec["a_growth"], rec["a_eps_note"] = krfin.annual_growth(vals), krfin.annual_note(vals)

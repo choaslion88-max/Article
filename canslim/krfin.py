@@ -25,10 +25,34 @@ def _num(v):
         return None
 
 
-def _get(code, path, timeout=8):
+def _get_raw(code, path, timeout=8):
     r = requests.get(BASE.format(code=code, path=path), headers=HEADERS, timeout=timeout)
     r.raise_for_status()
     return r.json()
+
+
+ANNUAL_MAX = 3 * 86400        # 연간 표의 올해 컨센서스는 수시로 바뀌므로 최대 3일
+
+
+def _ttl(path, js):
+    """경로별 재사용 기간: 분기·연간 실적 표는 다음 실적이 나올 수 있는 날까지, 수급·목표가는 가격과 같은 기준."""
+    import datacache as dc
+    if path.startswith("finance/"):
+        try:
+            _, act, _ = _table(js)
+        except Exception:  # noqa: BLE001
+            act = []
+        if path == "finance/annual":
+            return min(dc.due_ttl(act[-1] if act else None, period_days=365), ANNUAL_MAX)
+        return dc.due_ttl(act[-1] if act else None)
+    return dc.price_ttl("KR")
+
+
+def _get(code, path, timeout=8):
+    """네이버 응답 (저장해 둔 것이 유효하면 재사용)."""
+    import datacache as dc
+    return dc.memo("naver", f"{code}_{path}", lambda: _get_raw(code, path, timeout),
+                   lambda js: _ttl(path, js), keep=lambda js: isinstance(js, dict) and len(js) > 0)
 
 
 def _table(js):
@@ -92,9 +116,9 @@ def _series(rows, actual, *names):
     return None
 
 
-def fundamentals_kr(code: str):
+def fundamentals_kr(code: str, flows: bool = True):
     """EPS 와 순이익을 엄격히 구분한다: C·A 는 EPS 만 사용하고, EPS 가 없으면 비워 둔다(순이익으로 대체하지 않음).
-    순이익 증가율은 ni_* 로 따로 담는다."""
+    순이익 증가율은 ni_* 로 따로 담는다. flows=False 면 수급(외국인·기관)·목표가 요청을 건너뛴다."""
     res = {"q_growth": None, "q_eps_note": None, "q_growth_prev": None, "a_growth": None, "a_eps_note": None,
            "ni_q_growth": None, "ni_q_note": None, "ni_a_growth": None, "rev_growth": None,
            "eps_est_growth": None, "inst": None, "flow_days": None, "flow_net": None,
@@ -135,6 +159,8 @@ def fundamentals_kr(code: str):
     except Exception:  # noqa: BLE001
         pass
     # --- 수급: 외국인 보유율, 최근 일별 외국인+기관 순매수
+    if not flows:
+        return res
     try:
         js = _get(code, "integration")
         for it in js.get("totalInfos") or []:

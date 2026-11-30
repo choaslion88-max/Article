@@ -87,8 +87,30 @@ def _clean_us(sym: str) -> str:
     return _US_FIX.get(s, s)
 
 
+def _cached(key, log, label):
+    """하루 안에 받은 목록이 있으면 재사용. 내장 목록(네트워크 실패)은 저장하지 않으므로 여기 오지 않는다."""
+    import time
+    import datacache as dc
+    got = dc.load("universe", key)
+    if got is not None and time.time() < got[2] and got[0]:
+        dc._count("universe", True)
+        log(f"{label} 저장해 둔 목록 사용 ({len(got[0])}종목, 하루 단위로 새로 받음)")
+        return got[0]
+    return None
+
+
+def _store(key, out):
+    import time
+    import datacache as dc
+    dc._count("universe", False)
+    dc.save("universe", key, out, time.time() + dc.UNIVERSE_TTL)
+
+
 def load_kr(top_n: int = 300, log=print):
     """국장: 시가총액 상위 top_n 종목. 반환: [{ticker, code, name, market}]"""
+    hit = _cached(f"kr_{top_n}", log, "[국장]")
+    if hit:
+        return hit
     try:
         import FinanceDataReader as fdr
         df = fdr.StockListing("KRX")
@@ -107,6 +129,7 @@ def load_kr(top_n: int = 300, log=print):
                         "name": str(r["Name"]), "market": mk})
         if out:
             log(f"[국장] KRX 상장목록 로드: 시총 상위 {len(out)}종목")
+            _store(f"kr_{top_n}", out)
             return out
     except Exception as e:  # noqa: BLE001
         log(f"[국장] KRX 목록 로드 실패 → 네이버 시총순위로 재시도 ({e.__class__.__name__})")
@@ -114,6 +137,7 @@ def load_kr(top_n: int = 300, log=print):
         out = _load_kr_naver(top_n)
         if out:
             log(f"[국장] 네이버 증권 시총순위 로드: 상위 {len(out)}종목")
+            _store(f"kr_{top_n}", out)
             return out
     except Exception as e:  # noqa: BLE001
         log(f"[국장] 네이버 목록 로드 실패 → 내장 목록 사용 ({e.__class__.__name__})")
@@ -156,12 +180,18 @@ def _load_kr_naver(top_n: int):
 def load_us(include_ndx: bool = True, log=print):
     """미장: S&P500 (+ 나스닥100). 반환: [{ticker, code, name, market}]"""
     syms: dict[str, str] = {}
+    sp = _cached("sp500", log, "[미장] S&P500")
     try:
-        import FinanceDataReader as fdr
-        df = fdr.StockListing("S&P500")
-        for _, r in df.iterrows():
-            syms[_clean_us(r["Symbol"])] = str(r.get("Name", r["Symbol"]))
-        log(f"[미장] S&P500 목록 로드: {len(syms)}종목")
+        if sp:
+            syms.update(sp)
+        else:
+            import FinanceDataReader as fdr
+            df = fdr.StockListing("S&P500")
+            for _, r in df.iterrows():
+                syms[_clean_us(r["Symbol"])] = str(r.get("Name", r["Symbol"]))
+            log(f"[미장] S&P500 목록 로드: {len(syms)}종목")
+            if len(syms) > 400:
+                _store("sp500", dict(syms))
     except Exception as e:  # noqa: BLE001
         log(f"[미장] S&P500 목록 로드 실패 → 내장 목록 사용 ({e.__class__.__name__})")
         for s in US_FALLBACK:
@@ -182,18 +212,24 @@ def load_us_ext(mid: bool = True, small: bool = False, log=print):
                               (small, "List_of_S%26P_600_companies", "S&P600")):
         if not flag:
             continue
+        hit = _cached(f"ext_{label}", log, f"[미장] {label}")
+        if hit:
+            out += hit
+            continue
         try:
             h = requests.get("https://en.wikipedia.org/wiki/" + page, headers={"User-Agent": "Mozilla/5.0"}, timeout=15).text
             t = pd.read_html(io.StringIO(h))[0]
             sym = "Symbol" if "Symbol" in t.columns else t.columns[0]
             name = "Security" if "Security" in t.columns else t.columns[1]
-            n = 0
+            part = []
             for _, r in t.iterrows():
                 s = _clean_us(r[sym])
                 if s and s != "NAN":
-                    out.append({"ticker": s, "code": s, "name": str(r[name]), "market": "US"})
-                    n += 1
-            log(f"[미장] {label} 목록 로드: {n}종목")
+                    part.append({"ticker": s, "code": s, "name": str(r[name]), "market": "US"})
+            out += part
+            log(f"[미장] {label} 목록 로드: {len(part)}종목")
+            if len(part) > 100:
+                _store(f"ext_{label}", part)
         except Exception as e:  # noqa: BLE001
             log(f"[미장] {label} 목록 로드 실패 ({e.__class__.__name__})")
     return out

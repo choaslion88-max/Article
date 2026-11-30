@@ -15,6 +15,7 @@ from tkinter import ttk, messagebox, filedialog
 import pandas as pd
 
 import buypoint
+import datacache
 import screener
 import session
 import settings
@@ -223,6 +224,7 @@ class App(tk.Tk):
         self.btn.pack(side="left", padx=12)
         ttk.Button(top, text="CSV 저장", command=self.save_csv).pack(side="left")
         ttk.Button(top, text="도움말", command=self.help).pack(side="left", padx=6)
+        self.var_cache = datacache.tk_controls(top, self.cfg.get("use_cache", True), self.log)
         ttk.Button(top, text="📋 시장 판정 근거", command=self.show_market).pack(side="left")
 
         row2 = ttk.Frame(self, padding=(8, 2))
@@ -609,6 +611,7 @@ class App(tk.Tk):
                 leaders.append(l)
                 turns.append(t)
             self._eval_watch(bench, log)
+            datacache.finish_log(log)
             self.q.put(("done", (_concat(leaders), _concat(turns))))
         except Exception:  # noqa: BLE001
             self.q.put(("error", traceback.format_exc()))
@@ -760,7 +763,8 @@ class App(tk.Tk):
         try:
             tick = [r["ticker"] for r in targets]
             fetched = dt.datetime.now()
-            p = screener.download_prices(tick + list(universe.BENCHMARKS.values()), log=lambda m: None)
+            p = screener.download_prices(tick + list(universe.BENCHMARKS.values()), log=lambda m: None,
+                                         fresh=True)                 # 실시간 감시는 저장분을 쓰지 않음
             old = self.bench or {}
             bench = {k: (p[v] if v in p else old.get(k)) for k, v in universe.BENCHMARKS.items()}
             markets = {mk: screener.market_direction(bench.get(mk), region=screener.region_of_index(mk))
@@ -1019,6 +1023,7 @@ class App(tk.Tk):
                                                            entry=entry, costs=costs)
                 log(f"백테스트 완료: 전체 신호 매매 {len(trades)}건 (팔로스루 기준: "
                     f"{screener.RALLY_MODES[screener.RALLY_MODE]})")
+                datacache.finish_log(log)
                 self.q.put(("bt_done", {"summary": summ, "trades": trades, "prices": prices, "bench": bench}))
             except Exception:  # noqa: BLE001
                 self.q.put(("error", traceback.format_exc()))
@@ -1029,7 +1034,8 @@ class App(tk.Tk):
         self.cfg.update(kr=self.var_kr.get(), us=self.var_us.get(), kr_n=self.var_kr_n.get(),
                         ndx=self.var_ndx.get(), top=self.var_top.get(), monitor_min=self.var_mon_min.get(),
                         bt_period=self.var_bt.get(), bt_entry=self.var_bt_entry.get(),
-                        bt_costs=self.var_bt_cost.get(), rally_mode=screener.RALLY_MODE)
+                        bt_costs=self.var_bt_cost.get(), rally_mode=screener.RALLY_MODE,
+                        use_cache=self.var_cache.get())
         return self.cfg
 
     def _on_close(self):

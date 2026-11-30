@@ -14,6 +14,7 @@ from tkinter import ttk, messagebox, filedialog
 
 import pandas as pd
 
+import datacache
 import earnmom as em
 import screener
 import universe
@@ -232,6 +233,7 @@ class App(tk.Tk):
         self.btn.pack(side="left", padx=12)
         ttk.Button(top, text="CSV 저장", command=self.save_csv).pack(side="left")
         ttk.Button(top, text="도움말", command=self.help).pack(side="left", padx=6)
+        self.var_cache = datacache.tk_controls(top, c.get("use_cache", True), self.log)
 
         row2 = ttk.Frame(self, padding=(8, 2))
         row2.pack(fill="x")
@@ -538,6 +540,7 @@ class App(tk.Tk):
             snap = em.save_snapshot(res)
             n = em.record_picks(res, top_n=o["top"])
             log(f"전망치 스냅샷 저장: {snap}")
+            datacache.finish_log(log)
             log(f"추적 목록에 {n}건 기록 (① AAII 원형 ② +추세 ③ +매수 타점 ④ 점수 상위 {o['top']} ⑤ 등급 S·A·B)")
             self.q.put(("done", (res, val, o["top"])))
         except Exception:  # noqa: BLE001
@@ -645,7 +648,7 @@ class App(tk.Tk):
     def _collect(self):
         p = {**self._aaii_params(), **self._trend_params()}
         self.cfg.update(kr=self.var_kr.get(), us=self.var_us.get(), kr_n=self.var_kr_n.get(), ndx=self.var_ndx.get(),
-                        top=self.var_top.get(), bounce_mode=self._bounce_mode(), **p)
+                        top=self.var_top.get(), bounce_mode=self._bounce_mode(), use_cache=self.var_cache.get(), **p)
         return self.cfg
 
     def _on_close(self):

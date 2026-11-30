@@ -14,6 +14,8 @@ M  Market direction           : 지수가 50일/200일 이평선 위 (상승 추
 """
 from __future__ import annotations
 
+import time
+
 import math
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
@@ -35,12 +37,41 @@ def _nan(x):
 # ======================================================================
 # 데이터 다운로드
 # ======================================================================
-def download_prices(tickers, period="2y", chunk=80, progress=None, log=print):
+_PERIOD_DAYS = {"5d": 7, "1mo": 31, "3mo": 92, "6mo": 183, "1y": 366, "2y": 731, "5y": 1827, "10y": 3653}
+
+
+def _naive(idx):
+    return idx.tz_localize(None) if getattr(idx, "tz", None) is not None else idx
+
+
+def download_prices(tickers, period="2y", chunk=80, progress=None, log=print, fresh=False):
+    """일봉 다운로드. 저장해 둔 가격이 아직 유효하면(장 마감 뒤에 받았거나 장중 10분 이내) 그대로 쓴다.
+    fresh=True 면 저장분을 쓰지 않고 새로 받는다(실시간 감시용). 받은 결과는 항상 저장한다."""
     import yfinance as yf
+    import datacache as dc
     out: dict[str, pd.DataFrame] = {}
     tickers = list(dict.fromkeys(tickers))
-    for i in range(0, len(tickers), chunk):
-        part = tickers[i:i + chunk]
+    days = _PERIOD_DAYS.get(period)
+    start = (pd.Timestamp.today().normalize() - pd.Timedelta(days=days)) if days else None
+    need = []
+    for t in tickers:
+        got = None if fresh else dc.load("price", t)
+        if got is not None and time.time() < got[2]:
+            df, covered = got[0]
+            if start is None or (covered is not None and covered <= start + pd.Timedelta(days=10)):
+                out[t] = df if start is None else df[_naive(df.index) >= start]
+                dc._count("price", True)
+                continue
+        need.append(t)
+    if out and need:
+        log(f"  가격: 저장분 {len(out)}종목 재사용, {len(need)}종목 새로 받기")
+    elif out:
+        log(f"  가격: 저장분 {len(out)}종목 재사용 (장 마감 뒤 받은 데이터 · 장중이면 10분 이내)")
+    n_cached = len(out)
+    if progress and n_cached:
+        progress(n_cached, len(tickers))
+    for i in range(0, len(need), chunk):
+        part = need[i:i + chunk]
         try:
             df = yf.download(part, period=period, interval="1d", group_by="ticker",
                              auto_adjust=True, threads=True, progress=False)
@@ -56,8 +87,10 @@ def download_prices(tickers, period="2y", chunk=80, progress=None, log=print):
                 sub = sub.dropna(subset=["Close"])
                 if len(sub) >= MIN_BARS:
                     out[t] = sub
+                    dc._count("price", False)
+                    dc.save("price", t, (sub, start), time.time() + dc.price_ttl(dc.region_of_ticker(t)))
         if progress:
-            progress(min(i + chunk, len(tickers)), len(tickers))
+            progress(n_cached + min(i + chunk, len(need)), len(tickers))
     return out
 
 
@@ -342,14 +375,14 @@ NI_KEYS = ("Net Income Common Stockholders", "Net Income")       # 순이익은 
 
 def _fundamentals_yahoo(ticker: str):
     import krfin
-    import yfinance as yf
-    tk = yf.Ticker(ticker)
+    import ydata
+    lz = ydata.Lazy(ticker)            # 손익계산서·기업 정보는 저장해 둔 것이 유효하면 재사용
     res = {"q_growth": None, "q_eps_note": None, "q_growth_prev": None, "a_growth": None, "a_eps_note": None,
            "ni_q_growth": None, "ni_q_note": None, "ni_a_growth": None, "rev_growth": None,
            "eps_est_growth": None, "inst": None, "name": None, "sector": None,
            "target_price": None, "fin_src": "Yahoo"}
     try:
-        qs = tk.quarterly_income_stmt
+        qs = ydata.q_income(ticker, lz)
         q = _stmt_row(qs, EPS_KEYS)
         if q is not None:
             if len(q) >= 5:
@@ -362,7 +395,7 @@ def _fundamentals_yahoo(ticker: str):
     except Exception:  # noqa: BLE001
         pass
     try:
-        ys = tk.income_stmt
+        ys = ydata.a_income(ticker, lz)
         a = _stmt_row(ys, EPS_KEYS)
         if a is not None:
             vals = [float(x) for x in a.values]
@@ -373,7 +406,7 @@ def _fundamentals_yahoo(ticker: str):
     except Exception:  # noqa: BLE001
         pass
     try:
-        info = tk.info or {}
+        info = ydata.info(ticker, lz) or {}
         # earningsQuarterlyGrowth 는 '순이익' 증가율 → EPS(C) 대신 쓰지 않고 순이익 칸만 보충
         if res["ni_q_growth"] is None and info.get("earningsQuarterlyGrowth") is not None:
             res["ni_q_growth"] = float(info["earningsQuarterlyGrowth"])
