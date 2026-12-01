@@ -436,24 +436,41 @@ def rescore(r: dict):
 # ======================================================================
 # 4) 스캔
 # ======================================================================
+def _region(market) -> str:
+    return "US" if market == "US" else "KR"
+
+
 def run_scan(universe: list[dict], *, log=print, progress=None, prices=None, fetch_fn=None, top_n=40,
-             manual=None, discover=False, sec_ua=None, ai=None, today=None, collect_fn=None):
-    """반환 (결과 DataFrame, prices). ai = {"key":..., "model":..., "max":..} 이면 상위 종목을 Claude로 추가 분석."""
+             manual=None, discover=False, sec_ua=None, ai=None, today=None, collect_fn=None, markets=None):
+    """반환 (결과 DataFrame, prices). ai = {"key":..., "model":..., "max":..} 이면 상위 종목을 Claude로 추가 분석.
+    markets: 화면에서 고른 시장 {"KR", "US"} — 이벤트 탐색·내 촉매 입력 종목도 이 시장만 넣는다 (None 이면 전부)."""
     import screener
     today = today or dt.date.today()
     fetch_fn = fetch_fn or fetch_all
     collect_fn = collect_fn or cat.collect
     manual = cat.load_manual() if manual is None else manual
-    meta = {u["ticker"]: dict(u) for u in universe}
-    # 내 촉매 입력 종목은 유니버스에 없어도 포함
+    markets = set(markets) if markets else {"KR", "US"}
+    meta = {u["ticker"]: dict(u) for u in universe if _region(u.get("market")) in markets}
+    # 내 촉매 입력 종목은 유니버스에 없어도 포함 (선택한 시장만)
+    skipped = 0
     for it in manual:
         t = str(it.get("ticker", "")).upper()
-        if t and t not in meta:
-            meta[t] = {"ticker": t, "code": t[:6] if t[:6].isdigit() else t, "name": it.get("name") or t,
-                       "market": it.get("market") or ("US" if not t[:6].isdigit() else "KOSPI")}
+        if not t:
+            continue
+        mk = it.get("market") or ("US" if not t[:6].isdigit() else "KOSPI")
+        if _region(mk) not in markets:
+            skipped += 1
+            continue
+        if t not in meta:
+            meta[t] = {"ticker": t, "code": t[:6] if t[:6].isdigit() else t, "name": it.get("name") or t, "market": mk}
+    manual = [it for it in manual if _region(it.get("market") or ("US" if not str(it.get("ticker", ""))[:6].isdigit()
+                                                                 else "KOSPI")) in markets]
+    if skipped:
+        log(f"내 촉매 입력 중 선택하지 않은 시장 {skipped}종목은 제외")
     found = {}
     if discover:
-        log("공시·리포트에서 이벤트 먼저 찾기 (유니버스 밖 종목 포함)...")
+        log("공시·리포트에서 이벤트 먼저 찾기 (유니버스 밖 종목 포함, 선택한 시장만)...")
+    if discover and "US" in markets:
         try:
             hits = cat.sec_discover(sec_ua, today=today, log=log)
             hits = dict(sorted(hits.items(), key=lambda kv: -len(kv[1]))[:DISCOVER_MAX_US])   # 여러 번 언급된 순
@@ -463,6 +480,7 @@ def run_scan(universe: list[dict], *, log=print, progress=None, prices=None, fet
             log(f"  미장 공시 검색: {len(hits)}개 회사")
         except Exception as e:  # noqa: BLE001
             log(f"  미장 공시 검색 실패: {e}")
+    if discover and "KR" in markets:
         try:
             hits = cat.naver_discover(today=today)
             hits = dict(sorted(hits.items(), key=lambda kv: -len(kv[1]))[:DISCOVER_MAX_KR])

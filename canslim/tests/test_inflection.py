@@ -216,3 +216,30 @@ def test_ai_analyze_parses_structured_output(monkeypatch):
     assert sent["model"] == cat.AI_MODEL_DEFAULT and sent["output_config"]["format"]["type"] == "json_schema"
     assert sent["fallbacks"] == "default"
     assert ev[0]["score"] == 1.0 and ev[0]["source"] == "AI" and summ.startswith("6개월")
+
+
+def test_run_scan_respects_selected_markets(monkeypatch):
+    """미장을 고르지 않으면 이벤트 탐색(SEC 공시)·내 촉매 입력의 미국 종목도 넣지 않는다."""
+    idx = pd.bdate_range("2025-06-01", "2026-11-27")
+    c = np.full(len(idx), 100.0)
+    px = pd.DataFrame({"Open": c, "High": c, "Low": c, "Close": c, "Volume": 1e6}, index=idx)
+    uni = [{"ticker": "005930.KS", "code": "005930", "name": "삼성전자", "market": "KOSPI"}]
+    sec_called = []
+    monkeypatch.setattr(ei.cat, "sec_discover", lambda *a, **k: sec_called.append(1) or {"TTWO": [("launch", "")]})
+    monkeypatch.setattr(ei.cat, "naver_discover", lambda **k: {})
+    monkeypatch.setattr(ei, "_kr_listing", lambda log=None: uni)
+    seen = []
+
+    def fetch(items, progress=None):
+        seen.extend(u["ticker"] for u in items)
+        return {u["ticker"]: {"ticker": u["ticker"], "fy1_eps": 1.0, "fy2_eps": 1.5, "fy0_eps": 1.0, "ttm_eps": 1.0}
+                for u in items}
+    manual = [{"ticker": "TTWO", "name": "Take-Two", "market": "US", "event": "GTA6"},
+              {"ticker": "035420.KS", "name": "NAVER", "market": "KOSPI", "event": "x"}]
+    logs = []
+    res, _ = ei.run_scan(uni, log=logs.append, prices={"005930.KS": px, "035420.KS": px}, fetch_fn=fetch, top_n=3,
+                         manual=manual, discover=True, collect_fn=lambda r, **k: {}, markets={"KR"},
+                         today=dt.date(2026, 11, 30))
+    assert not sec_called                                               # 미장 공시 검색 자체를 안 함
+    assert set(seen) == {"005930.KS", "035420.KS"} and (res["market"] != "US").all()
+    assert any("선택하지 않은 시장 1종목" in m for m in logs)

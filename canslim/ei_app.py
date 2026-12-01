@@ -187,7 +187,7 @@ class App(tk.Tk):
         row2 = ttk.Frame(self, padding=(8, 2))
         row2.pack(fill="x")
         self.var_disc = tk.BooleanVar(value=c["discover"])
-        ttk.Checkbutton(row2, text="📡 이벤트 먼저 찾기 — 최근 공시(SEC 전문 검색)·증권사 리포트 제목에서 촉매 문구가 나온 종목도 조사 (유니버스 밖 포함)",
+        ttk.Checkbutton(row2, text="📡 이벤트 먼저 찾기 — 최근 공시(SEC 전문 검색)·증권사 리포트 제목에서 촉매 문구가 나온 종목도 조사 (유니버스 밖 포함, 선택한 시장만)",
                         variable=self.var_disc).pack(side="left")
         self.var_cache = datacache.tk_controls(row2, c.get("use_cache", True), self.log)
         self.ai_lbl = ttk.Label(row2, foreground="#6c3483")
@@ -628,7 +628,8 @@ class App(tk.Tk):
             bidx = screener.download_prices(list(universe.BENCHMARKS.values()), log=log)
             self.bench = {k: bidx.get(v) for k, v in universe.BENCHMARKS.items()}
             res, prices = ei.run_scan(uni, log=log, progress=prog, top_n=o["top_n"], discover=o["discover"],
-                                      sec_ua=o["sec_ua"], ai=o["ai"])
+                                      sec_ua=o["sec_ua"], ai=o["ai"],
+                                      markets={m for m, on in (("KR", o["kr"]), ("US", o["us"])) if on})
             self.prices = prices
             snap = ei.save_snapshot(res)
             n = ei.record_picks(res)
