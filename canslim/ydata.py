@@ -129,6 +129,27 @@ def trend_end_dates(tk):
         return {}
 
 
+def trend_fetched(tk):
+    """전망치 요청 자체가 성공했는지 (yfinance 내부 원자료로 판단).
+    True: 응답을 받음(전망치 값이 비어 있으면 '정말 없는 종목') / False: 요청 실패(요청 제한·인증 오류 → 빈 {})
+    None: 판단 불가(yfinance 구조가 다름)."""
+    try:
+        an = getattr(tk, "_analysis", None)
+        et = getattr(an, "_earnings_trend", None)
+        if isinstance(et, dict):                       # yfinance 1.x: {methodology: module}
+            if not et:
+                return None
+            mod = et.get(None) if None in et else next(iter(et.values()), None)
+            if isinstance(mod, dict):
+                return "trend" in mod
+            return False if mod is None else None
+        if isinstance(et, list):                       # yfinance 0.2.x: trend 목록(실패 시 빈 목록일 수 있음)
+            return True if et else None
+        return None
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _fetch_trend(lz: Lazy):
     tk = lz.tk
     tr, rv, ee = tk.eps_trend, tk.eps_revisions, tk.earnings_estimate
@@ -136,7 +157,7 @@ def _fetch_trend(lz: Lazy):
         re_ = tk.revenue_estimate
     except Exception:  # noqa: BLE001
         re_ = None
-    return {"tr": tr, "rv": rv, "ee": ee, "re": re_, "ends": trend_end_dates(tk)}
+    return {"tr": tr, "rv": rv, "ee": ee, "re": re_, "ends": trend_end_dates(tk), "fetched": trend_fetched(tk)}
 
 
 def trend(ticker: str, lz: Lazy | None = None):
@@ -215,23 +236,15 @@ def _trend_empty(tv):
     return tr is None or not isinstance(tr, pd.DataFrame) or tr.empty or "current" not in tr.columns
 
 
-def has_coverage(inf: dict) -> bool:
-    """기업 정보에 애널리스트 흔적(의견 수·목표주가·투자의견)이 있는지."""
-    try:
-        n = float(inf.get("numberOfAnalystOpinions") or 0)
-    except (TypeError, ValueError):
-        n = 0
-    rec = str(inf.get("recommendationKey") or "").lower()
-    return n >= 1 or bool(inf.get("targetMeanPrice")) or rec not in ("", "none")
-
-
 def estimates(ticker: str, retries: int = 4):
     """반환 (Lazy, 전망치 묶음, 기업 정보, 실적 발표 이력).
-    - 전망치·기업 정보가 모두 비면 → 요청 제한
-    - 기업 정보에는 애널리스트가 있는데 전망치만 비면 → 역시 요청 제한(빈 응답). 저장분이 있으면 버리고 다시 받는다
-    - 기업 정보에도 애널리스트가 없으면 → 정말 전망치가 없는 종목 ('없음'을 6시간 저장)
+    전망치가 비었을 때 '정말 없는 종목'과 '요청 실패'를 Yahoo 응답 원자료로 구분한다:
+      - 응답은 왔는데 값이 비어 있음 → 정말 전망치가 없는 종목 ('없음'을 6시간 저장)
+      - 응답 자체가 비어 있음({}), 또는 전망치·기업 정보가 모두 빔 → 요청 제한 → 쉬었다가 다시 받음
+      - 판단 불가(예전 버전이 저장한 값 등) → 저장분을 버리고 한 번 새로 받아 본다
     끝까지 못 받으면 RuntimeError (메시지에 '요청 제한'). '전망치 없음'으로 처리되지 않는다."""
     last = None
+    refetched = False
     for k in range(retries):
         lz = Lazy(ticker)
         try:
@@ -242,15 +255,15 @@ def estimates(ticker: str, retries: int = 4):
             time.sleep(1 + 2 * k)
             continue
         if _trend_empty(tv):
-            if len(inf) <= 2:
+            fetched = tv.get("fetched")
+            if len(inf) <= 2 or fetched is False:
                 last = RuntimeError("Yahoo 응답 없음 (요청 제한·일시 차단 가능성)")
-                note_rate_limit()
-                continue
-            if has_coverage(inf):
-                n = inf.get("numberOfAnalystOpinions")
-                last = RuntimeError(f"애널리스트{'' if n is None else f' {int(n)}명'}이 있는데 전망치가 비어 옴 (요청 제한 의심)")
                 dc.forget("yahoo_trend", ticker)
                 note_rate_limit()
+                continue
+            if fetched is None and not refetched:
+                refetched = True                     # 예전 버전이 저장한 '없음' 등 — 한 번 새로 받아 확인
+                dc.forget("yahoo_trend", ticker)
                 continue
             remember_empty_trend(ticker, tv)
         return lz, tv, inf, history(ticker, lz)

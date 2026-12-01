@@ -237,37 +237,67 @@ def test_load_kr_falls_back_to_naver_when_marcap_empty(monkeypatch):
     assert universe.load_kr(1, log=lambda m: None) == rows
 
 
-# ---------------- 전망치: '애널리스트 없음'과 '요청 제한' 구분 ----------------
-class _Cov:
+# ---------------- 전망치: '전망치 없는 종목'과 '요청 실패' 구분 ----------------
+class _YF:
+    """yfinance 흉내: mode = 'fail'(요청 실패 → 원자료 {}) / 'none'(응답은 왔지만 값 없음) / 'ok'"""
     calls = 0
-    trend_ok_from = 99
+    modes = []
 
     def __init__(self, t):
-        _Cov.calls += 1
         e = pd.DataFrame()
-        good = _Cov.calls >= _Cov.trend_ok_from
-        self.eps_trend = pd.DataFrame({"current": [5.0, 6.0]}, index=["0y", "+1y"]) if good else e
         self.eps_revisions = self.earnings_estimate = self.revenue_estimate = e
+        self._analysis = types.SimpleNamespace(_earnings_trend={})
         self.info = {"shortName": t, "numberOfAnalystOpinions": 34, "targetMeanPrice": 250000.0}
         self.earnings_history = e
 
+    @property
+    def eps_trend(self):                                   # 전망치 요청 횟수만 센다
+        _YF.calls += 1
+        mode = _YF.modes[min(_YF.calls - 1, len(_YF.modes) - 1)]
+        mod = {} if mode == "fail" else {"trend": [{"period": "0y", "epsTrend": {"current": {}}}]}
+        self._analysis._earnings_trend[None] = mod
+        if mode == "ok":
+            return pd.DataFrame({"current": [5.0, 6.0]}, index=["0y", "+1y"])
+        return pd.DataFrame({"currency": ["KRW"] * 4}, index=["0q", "+1q", "0y", "+1y"]) if mode == "none" else pd.DataFrame()
 
-def test_estimates_empty_trend_with_coverage_is_rate_limit(monkeypatch):
+
+def _setup(monkeypatch, modes):
     import ydata
-    _Cov.calls, _Cov.trend_ok_from = 0, 99
-    monkeypatch.setitem(sys.modules, "yfinance", types.SimpleNamespace(Ticker=_Cov))
+    _YF.calls, _YF.modes = 0, modes
+    monkeypatch.setitem(sys.modules, "yfinance", types.SimpleNamespace(Ticker=_YF))
     monkeypatch.setattr(ydata.time, "sleep", lambda s: None)
+    return ydata
+
+
+def test_estimates_failed_fetch_is_rate_limit(monkeypatch):
+    ydata = _setup(monkeypatch, ["fail"])
     try:
         ydata.estimates("005930.KS", retries=3)
         raise AssertionError("should fail")
     except RuntimeError as e:
-        assert "요청 제한" in str(e) and "34명" in str(e)
-    assert dc.load("yahoo_trend", "005930.KS") is None                 # 빈 응답을 '없음'으로 저장하지 않음
-    # 예전 버전이 저장한 빈 전망치가 있어도 버리고 다시 받음
-    dc.save("yahoo_trend", "005930.KS", {"tr": pd.DataFrame()}, time.time() + 3600)
-    _Cov.calls, _Cov.trend_ok_from = 0, 1
+        assert "요청 제한" in str(e)
+    assert dc.load("yahoo_trend", "005930.KS") is None                 # 실패한 응답을 '없음'으로 저장하지 않음
+    ydata.reset_limiter()
+    _setup(monkeypatch, ["fail", "ok"])                                # 한 번 실패 후 성공
     _, tv, inf, _ = ydata.estimates("005930.KS", retries=3)
-    assert not tv["tr"].empty and inf["numberOfAnalystOpinions"] == 34
+    assert not tv["tr"].empty and _YF.calls == 2
+
+
+def test_estimates_genuinely_no_estimates_no_cooldown(monkeypatch):
+    # 목표주가(애널리스트 1명↑)는 있지만 Yahoo 에 EPS 전망치가 정말 없는 국장 종목 → 바로 '없음', 전체 휴식 없음
+    ydata = _setup(monkeypatch, ["none"])
+    _, tv, _, _ = ydata.estimates("277810.KQ", retries=3)
+    assert ydata._trend_empty(tv) and _YF.calls == 1 and ydata._state["strikes"] == 0
+    ydata.estimates("277810.KQ", retries=3)
+    assert _YF.calls == 1                                              # '없음'도 6시간 저장 → 다시 묻지 않음
+
+
+def test_estimates_old_cached_empty_is_rechecked(monkeypatch):
+    # 예전 버전이 요청 제한 때 저장한 빈 전망치(판별 정보 없음) → 버리고 새로 받음
+    ydata = _setup(monkeypatch, ["ok"])
+    dc.save("yahoo_trend", "005930.KS", {"tr": pd.DataFrame()}, time.time() + 3600)
+    _, tv, _, _ = ydata.estimates("005930.KS", retries=3)
+    assert not tv["tr"].empty and _YF.calls == 1
 
 
 def test_inflection_failed_fetch_is_not_no_estimates(monkeypatch):
