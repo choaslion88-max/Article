@@ -48,30 +48,11 @@ def _missing(x):
 # ======================================================================
 # 데이터 수집
 # ======================================================================
-def _yahoo_frames(ticker, retries=3):
-    """반환 (Lazy, 전망치 묶음, 실적 발표 이력, 기업 정보). 저장해 둔 부분은 재사용(ydata)."""
+def _yahoo_frames(ticker, retries=4):
+    """반환 (Lazy, 전망치 묶음, 실적 발표 이력, 기업 정보). 요청 제한이면 RuntimeError ('전망치 없음'으로 넘기지 않음)."""
     import ydata
-    last_err = None
-    for k in range(retries):
-        try:
-            lz = ydata.Lazy(ticker)
-            tv = ydata.trend(ticker, lz)
-            info = ydata.info(ticker, lz) or {}
-            tr = tv.get("tr")
-            no_trend = tr is None or tr.empty or "current" not in tr.columns
-            # 전망치도 기본 정보도 비어 있으면 '데이터 없음'이 아니라 요청 제한·차단으로 본다 (저장하지 않음)
-            if no_trend and len(info) <= 2:
-                if k < retries - 1:
-                    time.sleep(2 + 3 * k)
-                    continue
-                raise RuntimeError("Yahoo 응답 없음 (요청 제한·일시 차단 가능성)")
-            if no_trend:
-                ydata.remember_empty_trend(ticker, tv)       # 애널리스트가 없는 종목 — '없음'도 잠시 저장
-            return lz, tv, ydata.history(ticker, lz), info
-        except Exception as e:  # noqa: BLE001
-            last_err = e
-            time.sleep(2 + 3 * k)
-    raise RuntimeError(str(last_err)[:120] if last_err else "데이터 없음")
+    lz, tv, info, eh = ydata.estimates(ticker, retries)
+    return lz, tv, eh, info
 
 
 def _trend_end_dates(tk):
@@ -185,19 +166,34 @@ def _fetch_pass(items, workers, progress, out, fetch=None):
                 progress(i, len(futs))
 
 
-def fetch_all(items: list[dict], workers=6, progress=None, log=print, retry_wait=15, fetch=None):
-    """전체 조회 → 실패 종목만 잠시 쉬었다가 천천히(동시 2개) 한 번 더 조회.
-    그래도 실패한 종목은 결과에서 '조회 실패'로 표시된다 (조용히 빠지지 않게)."""
+RETRY_PASSES = ((1, 2), (3, 1))   # (기다림 배수, 동시 요청 수): 실패 종목만 30초 뒤 2개씩, 그래도 남으면 90초 뒤 1개씩
+
+
+def fetch_all(items: list[dict], workers=4, progress=None, log=print, retry_wait=30, fetch=None):
+    """전체 조회 → 실패 종목만 쉬었다가 천천히 다시 조회(최대 2번).
+    그래도 실패한 종목은 결과에서 '조회 실패'로 표시된다 (조용히 빠지지 않게).
+    받은 종목은 저장되므로, 다시 스캔하면 실패한 종목만 새로 받는다."""
+    fetch = fetch or fetch_one
+    return retry_fetch(items, fetch, workers, progress, log, retry_wait)
+
+
+def retry_fetch(items, fetch, workers, progress, log, retry_wait):
     out = {}
     _fetch_pass(items, workers, progress, out, fetch)
     failed = [u for u in items if out.get(u["ticker"], {}).get("error")]
-    if failed:
-        log(f"  전망치 조회 실패 {len(failed)}종목 → {retry_wait}초 뒤 천천히 다시 조회")
-        time.sleep(retry_wait)
-        _fetch_pass(failed, 2, None, out, fetch)
-        still = [u["ticker"] for u in failed if out.get(u["ticker"], {}).get("error")]
-        log(f"  재조회 성공 {len(failed) - len(still)}종목, 최종 실패 {len(still)}종목"
-            + (f": {', '.join(still[:15])}{' …' if len(still) > 15 else ''}" if still else ""))
+    if not failed:
+        return out
+    for mult, w in RETRY_PASSES:
+        if not failed:
+            break
+        wait = retry_wait * mult
+        log(f"  전망치 조회 실패 {len(failed)}종목 (Yahoo 요청 제한 등) → {wait}초 뒤 천천히 다시 조회")
+        time.sleep(wait)
+        _fetch_pass(failed, w, None, out, fetch)
+        failed = [u for u in failed if out.get(u["ticker"], {}).get("error")]
+    still = [u["ticker"] for u in failed]
+    log(f"  최종 실패 {len(still)}종목" + (f": {', '.join(still[:15])}{' …' if len(still) > 15 else ''}"
+                                        " — 몇 분 뒤 다시 스캔하면 실패한 종목만 이어서 받습니다" if still else ""))
     return out
 
 

@@ -20,7 +20,6 @@ from __future__ import annotations
 import datetime as dt
 import json
 import os
-import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import numpy as np
@@ -41,7 +40,8 @@ LOW_PE_RATIO, UPSIDE_CAP = 0.4, 1.0   # 자기 PER 이 업종의 40% 미만이�
 DISCOVER_MAX_US, DISCOVER_MAX_KR = 150, 100   # 이벤트 탐색으로 추가할 최대 종목 수
 BUY, CHECK, IDEA, PRICED, WATCH, NODATA = ("🚀 변곡점 후보", "🔎 촉매 확인 필요", "💡 촉매 있음·전망 미반영",
                                            "⚠ 선반영 큼", "· 관찰", "－ 전망치 없음")
-VERDICT_ORDER = [BUY, IDEA, CHECK, PRICED, WATCH, NODATA]
+FAILED = "⛔ 조회 실패"          # Yahoo 요청 제한 등으로 전망치를 못 받음 — '전망치 없음'과 구분
+VERDICT_ORDER = [BUY, IDEA, CHECK, PRICED, WATCH, NODATA, FAILED]
 
 
 def _num(x):
@@ -72,30 +72,12 @@ def _lin(x, full):
 # ======================================================================
 # 1) 데이터 수집
 # ======================================================================
-def _yahoo(ticker, retries=3):
+def _yahoo(ticker, retries=4):
     """반환 (eps_trend, eps_revisions, earnings_estimate, revenue_estimate, info, earnings_history).
-    저장해 둔 부분은 재사용(ydata): 전망치 6시간, 기업 정보·실적 이력은 새 분기 실적이 나올 때까지."""
+    저장해 둔 부분은 재사용(ydata). 요청 제한이면 RuntimeError — '전망치 없음'으로 넘기지 않는다."""
     import ydata
-    last = None
-    for k in range(retries):
-        try:
-            lz = ydata.Lazy(ticker)
-            tv = ydata.trend(ticker, lz)
-            info = ydata.info(ticker, lz) or {}
-            tr = tv.get("tr")
-            no_trend = tr is None or tr.empty or "current" not in tr.columns
-            if no_trend and len(info) <= 2:
-                if k < retries - 1:
-                    time.sleep(2 + 3 * k)
-                    continue
-                raise RuntimeError("Yahoo 응답 없음 (요청 제한·일시 차단 가능성)")
-            if no_trend:
-                ydata.remember_empty_trend(ticker, tv)
-            return tr, tv.get("rv"), tv.get("ee"), tv.get("re"), info, ydata.history(ticker, lz)
-        except Exception as e:  # noqa: BLE001
-            last = e
-            time.sleep(2 + 3 * k)
-    raise RuntimeError(str(last)[:120] if last else "데이터 없음")
+    _, tv, info, eh = ydata.estimates(ticker, retries)
+    return tv.get("tr"), tv.get("rv"), tv.get("ee"), tv.get("re"), info, eh
 
 
 def _naver_kr(code):
@@ -183,18 +165,10 @@ def _fetch_pass(items, workers, progress, out, fetch):
                 progress(i, len(futs))
 
 
-def fetch_all(items, workers=6, progress=None, log=print, retry_wait=15, fetch=None):
-    fetch = fetch or fetch_one
-    out = {}
-    _fetch_pass(items, workers, progress, out, fetch)
-    failed = [u for u in items if out.get(u["ticker"], {}).get("error")]
-    if failed:
-        log(f"  전망치 조회 실패 {len(failed)}종목 → {retry_wait}초 뒤 천천히 다시 조회")
-        time.sleep(retry_wait)
-        _fetch_pass(failed, 2, None, out, fetch)
-        still = [u["ticker"] for u in failed if out.get(u["ticker"], {}).get("error")]
-        log(f"  재조회 성공 {len(failed) - len(still)}종목, 최종 실패 {len(still)}종목")
-    return out
+def fetch_all(items, workers=4, progress=None, log=print, retry_wait=30, fetch=None):
+    """실적 모멘텀과 같은 방식: 실패 종목만 30초·90초 뒤 천천히 다시 조회."""
+    import earnmom
+    return earnmom.retry_fetch(items, fetch or fetch_one, workers, progress, log, retry_wait)
 
 
 # ======================================================================
@@ -406,6 +380,8 @@ def final_score(r: dict):
 
 def verdict(r: dict):
     """판정과 사유."""
+    if r.get("error") and _m(r.get("fy2_eps")) and _m(r.get("fy1_eps")):
+        return FAILED, f"전망치를 받지 못함 — {str(r['error'])[:90]}. 몇 분 뒤 다시 스캔하면 받은 종목은 건너뛰고 이어서 받음"
     if _m(r.get("fy2_eps")) and _m(r.get("fy1_eps")):
         if (r.get("pt_촉매") or 0) >= 12:
             return IDEA, "애널리스트 전망치는 없지만 구체적 촉매가 확인됨 — 직접 실적 규모를 추정해 볼 것"

@@ -311,6 +311,7 @@ class App(tk.Tk):
         tree.tag_configure("idea", background="#fff3c4")
         tree.tag_configure("check", background="#e8f1fb")
         tree.tag_configure("priced", background="#fdebd0")
+        tree.tag_configure("failed", background="#f5d5d5")
         tree.tag_configure("neg", foreground="#c0392b")
         tree.tag_configure("pos", foreground="#c0392b")
         tree.tag_configure("down", foreground="#2471a3")
@@ -339,7 +340,7 @@ class App(tk.Tk):
     @staticmethod
     def _tag(r):
         v = r.get("verdict")
-        return {ei.BUY: "buy", ei.IDEA: "idea", ei.CHECK: "check", ei.PRICED: "priced"}.get(v, "")
+        return {ei.BUY: "buy", ei.IDEA: "idea", ei.CHECK: "check", ei.PRICED: "priced", ei.FAILED: "failed"}.get(v, "")
 
     def _fill(self, tree, df, rank=False, tagfn=None):
         tree.delete(*tree.get_children())

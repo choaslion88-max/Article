@@ -87,6 +87,14 @@ def save(ns: str, key: str, value, until: float):
             pass
 
 
+def forget(ns: str, key: str):
+    """저장분 하나를 지운다 (잘못 저장된 빈 응답을 버릴 때)."""
+    try:
+        os.remove(_path(ns, key))
+    except OSError:
+        pass
+
+
 def memo(ns: str, key: str, fetch, ttl, *, keep=None):
     """저장분이 유효하면 그것을, 아니면 fetch() 결과를 저장하고 반환.
     ttl: 초(숫자) 또는 ttl(값) → 초 를 돌려주는 함수. keep(값) 이 False 면 저장하지 않음(빈 응답 등)."""

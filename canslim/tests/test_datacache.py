@@ -179,7 +179,7 @@ def test_universe_cached_but_not_fallback(monkeypatch):
         StockListing=lambda m: (_ for _ in ()).throw(RuntimeError("down"))))
     monkeypatch.setattr(universe, "_load_kr_naver", lambda n: (_ for _ in ()).throw(RuntimeError("down")))
     fb = universe.load_kr(5, log=lambda m: None)                       # 내장 목록
-    assert fb and dc.load("universe", "kr_5") is None
+    assert fb and dc.load("universe", "kr2_5") is None
     rows = [{"ticker": "005930.KS", "code": "005930", "name": "삼성전자", "market": "KOSPI"}]
     monkeypatch.setattr(universe, "_load_kr_naver", lambda n: rows)
     assert universe.load_kr(5, log=lambda m: None) == rows
@@ -209,3 +209,70 @@ def test_sec_and_ai_cache(monkeypatch):
     cat.ai_analyze(row, docs + [("뉴스", "delay")], [], today=today)
     cat.ai_analyze(row, docs, [], today=today, model="claude-haiku-5-5")
     assert len(ai) == 3                                                # 자료나 모델이 다르면 새로 분석
+
+
+# ---------------- 국장 목록: 시가총액이 빈 KRX 목록 ----------------
+def test_krx_ranked_requires_market_caps():
+    import universe
+    names = pd.DataFrame({"Code": ["000010", "005930", "000660"], "Name": ["가나", "삼성전자", "SK하이닉스"],
+                          "Market": ["KOSPI"] * 3, "Close": ["-", "-", "-"], "Stocks": [1e6, 5.8e9, 7.3e8],
+                          "Marcap": [np.nan, np.nan, np.nan]})
+    assert universe._krx_ranked(names) is None                         # 가나다순 그대로 쓰지 않음
+    calc = names.assign(Close=[1000, 190000, 500000])                  # 시총은 비었지만 종가×주식수로 계산
+    assert list(universe._krx_ranked(calc)["Name"]) == ["삼성전자", "SK하이닉스", "가나"]
+    ok = names.assign(Marcap=[1e9, 1.1e15, 3.6e14])
+    assert list(universe._krx_ranked(ok)["Code"]) == ["005930", "000660", "000010"]
+
+
+def test_load_kr_falls_back_to_naver_when_marcap_empty(monkeypatch):
+    import universe
+    krx = pd.DataFrame({"Code": ["000010", "005930"], "Name": ["가나", "삼성전자"], "Market": ["KOSPI", "KOSPI"],
+                        "Close": ["-", "-"], "Stocks": [1e6, 5.8e9], "Marcap": [np.nan, np.nan]})
+    monkeypatch.setitem(sys.modules, "FinanceDataReader", types.SimpleNamespace(StockListing=lambda m: krx))
+    rows = [{"ticker": "005930.KS", "code": "005930", "name": "삼성전자", "market": "KOSPI"}]
+    monkeypatch.setattr(universe, "_load_kr_naver", lambda n: rows)
+    logs = []
+    assert universe.load_kr(1, log=logs.append) == rows and any("시가총액이 비어" in m for m in logs)
+    dc.save("universe", "kr_1", [{"ticker": "000010.KS"}], time.time() + 3600)   # 예전 버전이 저장한 잘못된 목록
+    assert universe.load_kr(1, log=lambda m: None) == rows
+
+
+# ---------------- 전망치: '애널리스트 없음'과 '요청 제한' 구분 ----------------
+class _Cov:
+    calls = 0
+    trend_ok_from = 99
+
+    def __init__(self, t):
+        _Cov.calls += 1
+        e = pd.DataFrame()
+        good = _Cov.calls >= _Cov.trend_ok_from
+        self.eps_trend = pd.DataFrame({"current": [5.0, 6.0]}, index=["0y", "+1y"]) if good else e
+        self.eps_revisions = self.earnings_estimate = self.revenue_estimate = e
+        self.info = {"shortName": t, "numberOfAnalystOpinions": 34, "targetMeanPrice": 250000.0}
+        self.earnings_history = e
+
+
+def test_estimates_empty_trend_with_coverage_is_rate_limit(monkeypatch):
+    import ydata
+    _Cov.calls, _Cov.trend_ok_from = 0, 99
+    monkeypatch.setitem(sys.modules, "yfinance", types.SimpleNamespace(Ticker=_Cov))
+    monkeypatch.setattr(ydata.time, "sleep", lambda s: None)
+    try:
+        ydata.estimates("005930.KS", retries=3)
+        raise AssertionError("should fail")
+    except RuntimeError as e:
+        assert "요청 제한" in str(e) and "34명" in str(e)
+    assert dc.load("yahoo_trend", "005930.KS") is None                 # 빈 응답을 '없음'으로 저장하지 않음
+    # 예전 버전이 저장한 빈 전망치가 있어도 버리고 다시 받음
+    dc.save("yahoo_trend", "005930.KS", {"tr": pd.DataFrame()}, time.time() + 3600)
+    _Cov.calls, _Cov.trend_ok_from = 0, 1
+    _, tv, inf, _ = ydata.estimates("005930.KS", retries=3)
+    assert not tv["tr"].empty and inf["numberOfAnalystOpinions"] == 34
+
+
+def test_inflection_failed_fetch_is_not_no_estimates(monkeypatch):
+    import inflection as ei
+    r = {"ticker": "005930.KS", "market": "KOSPI", "error": "Yahoo 요청 제한(Too Many Requests)"}
+    v, why = ei.verdict(r)
+    assert v == ei.FAILED and "다시 스캔" in why
+    assert ei.verdict({"ticker": "X", "market": "KOSPI"})[0] == ei.NODATA   # 오류 없이 정말 없는 경우만 '전망치 없음'

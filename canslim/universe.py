@@ -106,9 +106,29 @@ def _store(key, out):
     dc.save("universe", key, out, time.time() + dc.UNIVERSE_TTL)
 
 
+KR_CACHE_VER = "kr2"          # 시총이 빈 KRX 목록(가나다순)을 저장했던 예전 저장분은 쓰지 않음
+MARCAP_MIN_VALID = 0.9        # 후보 종목의 90% 이상에 시가총액이 있어야 KRX 목록으로 순위를 매긴다
+
+
+def _krx_ranked(df):
+    """KRX 목록에 시가총액을 붙여 큰 순서로 정렬. 시가총액을 믿을 수 없으면 None.
+    KRX 는 시간대에 따라 종가·시가총액을 비워서(NaN, '-') 주는데, 그대로 정렬하면 가나다순이 남는다."""
+    import pandas as pd
+    mc = pd.to_numeric(df["Marcap"], errors="coerce") if "Marcap" in df.columns else pd.Series(float("nan"), index=df.index)
+    if "Close" in df.columns and "Stocks" in df.columns:
+        calc = pd.to_numeric(df["Close"], errors="coerce") * pd.to_numeric(df["Stocks"], errors="coerce")
+        mc = mc.where(mc > 0, calc)
+    ok = mc > 0
+    if len(df) == 0 or ok.mean() < MARCAP_MIN_VALID:
+        return None
+    return df.assign(_mc=mc).sort_values("_mc", ascending=False)
+
+
 def load_kr(top_n: int = 300, log=print):
-    """국장: 시가총액 상위 top_n 종목. 반환: [{ticker, code, name, market}]"""
-    hit = _cached(f"kr_{top_n}", log, "[국장]")
+    """국장: 시가총액 상위 top_n 종목. 반환: [{ticker, code, name, market}]
+    KRX 목록 → (시가총액이 비어 있으면) 네이버 시총순위 → 내장 목록 순. 시가총액으로 정렬한 목록만 저장한다."""
+    key = f"{KR_CACHE_VER}_{top_n}"
+    hit = _cached(key, log, "[국장]")
     if hit:
         return hit
     try:
@@ -118,26 +138,27 @@ def load_kr(top_n: int = 300, log=print):
         # 우선주/스팩/리츠 등 제외 (보통주 코드는 끝자리 0)
         df = df[df["Code"].astype(str).str.match(r"^\d{5}0$")]
         df = df[~df["Name"].astype(str).str.contains("스팩|리츠|ETN|우$|우B$", regex=True)]
-        if "Marcap" in df.columns:
-            df = df.sort_values("Marcap", ascending=False)
-        df = df.head(top_n)
-        out = []
-        for _, r in df.iterrows():
-            mk = "KOSPI" if r["Market"] == "KOSPI" else "KOSDAQ"
-            suffix = ".KS" if mk == "KOSPI" else ".KQ"
-            out.append({"ticker": f"{r['Code']}{suffix}", "code": str(r["Code"]),
-                        "name": str(r["Name"]), "market": mk})
-        if out:
-            log(f"[국장] KRX 상장목록 로드: 시총 상위 {len(out)}종목")
-            _store(f"kr_{top_n}", out)
-            return out
+        ranked = _krx_ranked(df)
+        if ranked is None:
+            log("[국장] KRX 목록에 시가총액이 비어 있음(장 시작 전후 등) → 네이버 시총순위 사용")
+        else:
+            out = []
+            for _, r in ranked.head(top_n).iterrows():
+                mk = "KOSPI" if r["Market"] == "KOSPI" else "KOSDAQ"
+                suffix = ".KS" if mk == "KOSPI" else ".KQ"
+                out.append({"ticker": f"{r['Code']}{suffix}", "code": str(r["Code"]),
+                            "name": str(r["Name"]), "market": mk})
+            if out:
+                log(f"[국장] KRX 상장목록 로드: 시총 상위 {len(out)}종목 (1위 {out[0]['name']})")
+                _store(key, out)
+                return out
     except Exception as e:  # noqa: BLE001
         log(f"[국장] KRX 목록 로드 실패 → 네이버 시총순위로 재시도 ({e.__class__.__name__})")
     try:
         out = _load_kr_naver(top_n)
         if out:
-            log(f"[국장] 네이버 증권 시총순위 로드: 상위 {len(out)}종목")
-            _store(f"kr_{top_n}", out)
+            log(f"[국장] 네이버 증권 시총순위 로드: 상위 {len(out)}종목 (1위 {out[0]['name']})")
+            _store(key, out)
             return out
     except Exception as e:  # noqa: BLE001
         log(f"[국장] 네이버 목록 로드 실패 → 내장 목록 사용 ({e.__class__.__name__})")
@@ -145,7 +166,7 @@ def load_kr(top_n: int = 300, log=print):
     for code, name, mk in KR_FALLBACK[:top_n]:
         suffix = ".KS" if mk == "KOSPI" else ".KQ"
         out.append({"ticker": f"{code}{suffix}", "code": code, "name": name, "market": mk})
-    log(f"[국장] 내장 목록 {len(out)}종목")
+    log(f"[국장] 내장 목록 {len(out)}종목 (KRX·네이버 모두 실패 — 시총 순위가 오래됐을 수 있음)")
     return out
 
 
