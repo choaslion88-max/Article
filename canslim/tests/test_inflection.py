@@ -156,6 +156,11 @@ def test_verdict_rules():
     assert ei.verdict({**base, "pt_미래이익": 5, "score": 55})[0] == ei.IDEA
     assert ei.verdict({**base, "gap": None, "upside": None})[0] == ei.WATCH     # 주가 자료 없으면 판단 보류
     assert ei.verdict(_row(fy1_eps=None, fy2_eps=None))[0] == ei.NODATA
+    # 현재가가 적정가치를 넘으면 다른 조건이 맞아도 '변곡점 후보'가 아님 (예: 티엘비 상승 여력 -3%, 괴리만으로 선반영 10점)
+    v, why = ei.verdict({**base, "pt_선반영": 10, "upside": -0.03, "fair_value": 42308.6})
+    assert v == ei.PRICED and "적정가치(42,309" in why and "-3%" in why
+    assert ei.verdict({**base, "upside": 0.0})[0] == ei.PRICED
+    assert ei.verdict({**base, "upside": None})[0] == ei.BUY                    # 적정가치를 못 구하면 기존 규칙
 
 
 def test_run_scan_offline_two_stage():

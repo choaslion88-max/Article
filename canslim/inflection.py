@@ -36,6 +36,7 @@ REV_FULL = 0.15             # 90일 전망 상향 15% 에서 만점
 MISS, DERATE = 0.70, 0.80   # 하락 위험 시나리오: 이익이 전망의 70%, 멀티플 20% 할인
 PE_MIN, PE_MAX = 6.0, 40.0  # 적정 멀티플 범위 제한
 LOW_PE_RATIO, UPSIDE_CAP = 0.4, 1.0   # 자기 PER 이 업종의 40% 미만이면 '경기 정점·일회성 이익' 의심 → 여력 +100% 상한, 점수 절반
+BUY_MIN_UPSIDE = 0.0         # 🚀 변곡점 후보는 현재가가 적정가치보다 낮아야(상승 여력 > 0) 한다
 
 DISCOVER_MAX_US, DISCOVER_MAX_KR = 150, 100   # 이벤트 탐색으로 추가할 최대 종목 수
 BUY, CHECK, IDEA, PRICED, WATCH, NODATA = ("🚀 변곡점 후보", "🔎 촉매 확인 필요", "💡 촉매 있음·전망 미반영",
@@ -412,7 +413,12 @@ def verdict(r: dict):
     if no_px and (f >= 12 or c >= 12):
         return WATCH, "주가·밸류 자료가 없어 선반영 여부를 판단할 수 없음"
     if total >= 60 and c >= 12 and f >= 12 and p >= 10:
-        return BUY, "구체적 촉매 + 큰 이익 증가 전망 + 주가가 아직 덜 반영"
+        up, fair = r.get("upside"), r.get("fair_value")
+        if not _m(up) and up <= BUY_MIN_UPSIDE:          # 현재가가 이미 적정가치 이상 → '덜 반영'이 아님
+            fv = f"{fair:,.0f}" if not _m(fair) and fair >= 1000 else (f"{fair:,.2f}" if not _m(fair) else "-")
+            return PRICED, (f"촉매·이익 증가는 있지만 현재가가 적정가치({fv}, 업종 PER 기준)를 이미 넘음 — "
+                            f"상승 여력 {up:+.0%}")
+        return BUY, "구체적 촉매 + 큰 이익 증가 전망 + 주가가 아직 덜 반영(적정가치 아래)"
     if p < 8 and (f >= 12 or c >= 12):
         return PRICED, "이익 증가가 예상되지만 주가가 이미 많이 오름(괴리 작음·상승 여력 적음)"
     if f >= 12 and c < 12:
