@@ -1,0 +1,88 @@
+import numpy as np
+import pandas as pd
+
+from screener.backtest import breakeven_winrate, simulate
+from screener.config import Config
+from screener.data import is_excluded_name, parse_fundamentals
+from screener.indicators import add_indicators, atr, market_uptrend, rsi
+
+
+def bars(rows):
+    df = pd.DataFrame(rows, columns=["open", "high", "low", "close"], dtype=float)
+    df.index = pd.bdate_range("2024-01-01", periods=len(df))
+    return df
+
+
+def sig(df, i=0):
+    s = pd.Series(False, index=df.index)
+    s.iloc[i] = True
+    return s
+
+
+CFG = Config(cost=0.0)
+
+
+def test_target_hit():
+    df = bars([[100] * 4, [100, 101, 99, 100], [100, 111, 99, 110], [110] * 4])
+    (t,) = simulate(df, sig(df), CFG)
+    assert t["reason"] == "target" and abs(t["ret"] - 0.10) < 1e-9 and t["days"] == 2
+
+
+def test_stop_wins_when_both_touched():
+    df = bars([[100] * 4, [100, 112, 94, 100], [100] * 4])
+    (t,) = simulate(df, sig(df), CFG)
+    assert t["reason"] == "stop" and abs(t["ret"] + 0.05) < 1e-9
+
+
+def test_gap_down_exits_at_open():
+    df = bars([[100] * 4, [100, 101, 99, 100], [90, 91, 89, 90], [90] * 4])
+    (t,) = simulate(df, sig(df), CFG)
+    assert t["reason"] == "stop" and abs(t["ret"] + 0.10) < 1e-9
+
+
+def test_time_exit_and_no_overlap():
+    df = bars([[100] * 4] * 30)
+    s = pd.Series(True, index=df.index)
+    tr = simulate(df, s, CFG)
+    assert tr[0]["reason"] == "time" and tr[0]["days"] == 21 and tr[0]["ret"] == 0
+    assert len(tr) == 1  # 두 번째 거래는 데이터 끝에서 미청산이라 제외
+
+
+def test_cost_and_breakeven():
+    df = bars([[100] * 4, [100, 111, 99, 110], [110] * 4])
+    (t,) = simulate(df, sig(df), Config(cost=0.003))
+    assert abs(t["ret"] - 0.097) < 1e-9
+    assert abs(breakeven_winrate(Config(cost=0.0)) - 1 / 3) < 1e-9
+
+
+def test_indicators():
+    up = pd.Series(np.arange(1.0, 101.0))
+    assert rsi(up).iloc[-1] == 100
+    assert rsi(pd.Series(np.arange(100.0, 0.0, -1))).iloc[-1] == 0
+    df = pd.DataFrame({"open": 100.0, "high": 102.0, "low": 98.0, "close": 100.0, "volume": 1000.0},
+                      index=pd.bdate_range("2024-01-01", periods=150))
+    assert abs(atr(df).iloc[-1] - 4) < 1e-9
+    d = add_indicators(df).iloc[-1]
+    assert abs(d["atr_pct"] - 0.04) < 1e-9 and d["disparity20"] == 100 and d["vol_ratio"] == 1
+    assert d["adv20"] == 100_000 and d["ret20"] == 0
+    assert market_uptrend(up).iloc[-1] and not market_uptrend(up[::-1].reset_index(drop=True)).iloc[-1]
+
+
+def test_exclusions():
+    assert is_excluded_name("005935", "삼성전자우")
+    assert is_excluded_name("123450", "어떤스팩10호")
+    assert not is_excluded_name("005930", "삼성전자")
+
+
+def test_parse_fundamentals():
+    keys = ["202409", "202412", "202503", "202506", "202509", "202512"]
+    col = lambda vals: {k: {"value": v} for k, v in zip(keys, vals)}
+    j = {"financeInfo": {
+        "trTitleList": [{"isConsensus": "Y" if k == "202512" else "N", "key": k} for k in keys],
+        "rowList": [{"title": "영업이익", "columns": col(["1,000", "-", "200", "300", "1,500", "9,999"])},
+                    {"title": "부채비율", "columns": col(["50", "50", "50", "50", "120.5", "-"])},
+                    {"title": "BPS", "columns": col(["1", "1", "1", "1", "2,000", "-"])}]}}
+    f = parse_fundamentals(j)
+    assert f["quarter"] == "202509" and f["op_latest"] == 1500 and abs(f["op_yoy"] - 0.5) < 1e-9
+    assert f["op_ttm"] is None  # 4개 분기 중 결측이 있으면 합산하지 않는다
+    assert f["debt_ratio"] == 120.5 and f["bps"] == 2000
