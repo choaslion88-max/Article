@@ -1,0 +1,28 @@
+name: Build Windows exe
+
+on:
+  push:
+    branches: [main, "claude/**"]
+    paths: ["screener/**", "screener_app.py", "requirements.txt", ".github/workflows/build-exe.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt pyinstaller
+      - run: python -m pytest -q tests
+      - run: pyinstaller --onefile --console --name kr-screener screener_app.py
+      - name: Smoke test
+        run: dist\kr-screener.exe scan --help
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kr-screener-windows
+          path: dist/kr-screener.exe

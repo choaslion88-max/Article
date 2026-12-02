@@ -86,3 +86,35 @@ def test_parse_fundamentals():
     assert f["quarter"] == "202509" and f["op_latest"] == 1500 and abs(f["op_yoy"] - 0.5) < 1e-9
     assert f["op_ttm"] is None  # 4개 분기 중 결측이 있으면 합산하지 않는다
     assert f["debt_ratio"] == 120.5 and f["bps"] == 2000
+
+
+def test_dart_quarters_and_events():
+    from datetime import date
+
+    from screener import dart
+    from screener.screen import add_earnings_conditions, fund_ok
+
+    assert dart.quarter_end("202512") == date(2025, 12, 31) and dart.quarter_end("202509") == date(2025, 9, 30)
+    assert dart.expected_quarter(date(2026, 2, 5)) == "202512"
+    assert dart.expected_quarter(date(2026, 11, 4)) == "202609"
+    q = [{"quarter": "202509", "filed": "20251114", "op": 150.0, "op_prev": 100.0, "sales": 11.0, "sales_prev": 10.0}]
+    ev = dart.build_events(q, ["20251105", "20260205"])
+    assert ev[0]["date"] == pd.Timestamp("2025-11-05") and ev[0]["provisional"]
+    assert ev[1]["quarter"] == "202512" and ev[1]["op"] is None  # 정기보고서 전: 재무 수치 없음
+    cfg = Config()
+    assert fund_ok(ev[0], cfg) is True and fund_ok(ev[1], cfg) is None
+    assert fund_ok({**q[0], "op_prev": 140.0}, cfg) is False        # +7%는 기준 미달
+    assert fund_ok({**q[0], "op_prev": -5.0}, cfg) is True          # 흑자 전환
+    assert fund_ok({**q[0], "sales": 9.0}, cfg) is False            # 매출 감소
+
+    idx = pd.bdate_range("2025-09-01", periods=80)
+    d = pd.DataFrame({"close": 100.0, "volume": 1000.0}, index=idx)
+    i0 = idx.searchsorted(pd.Timestamp("2025-11-05"))
+    d.iloc[i0, d.columns.get_loc("volume")] = 2000.0
+    d.iloc[i0 + 1:, d.columns.get_loc("close")] = 105.0
+    c = pd.DataFrame(index=idx)
+    add_earnings_conditions(d, c, ev[:1], cfg)
+    assert not c["a_window"].iloc[i0] and c["a_window"].iloc[i0 + 1:i0 + 6].all() and not c["a_window"].iloc[i0 + 6]
+    row = c.iloc[i0 + 1]
+    assert row["a_fund"] and row["a_post_ret"] and row["a_vol"]
+    assert abs(d["a_post"].iloc[i0 + 1] - 0.05) < 1e-9 and d["a_volx"].iloc[i0 + 1] == 2.0

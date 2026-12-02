@@ -9,7 +9,7 @@ from pathlib import Path
 import pandas as pd
 import requests
 
-CACHE = Path(".cache")
+from .paths import CACHE
 H = {"User-Agent": "Mozilla/5.0"}
 INDEX = {"KOSPI": "^KS11", "KOSDAQ": "^KQ11"}
 SUFFIX = {"KOSPI": ".KS", "KOSDAQ": ".KQ"}
@@ -119,9 +119,9 @@ def parse_fundamentals(j: dict) -> dict:
     def series(title):
         return [_num(rows.get(title, {}).get(k, {}).get("value")) for k in keys]
 
-    op, debt, bps = series("영업이익"), series("부채비율"), series("BPS")
-    out = {"quarter": keys[-1] if keys else None, "op_latest": None, "op_yoy": None,
-           "op_ttm": None, "debt_ratio": None, "bps": None}
+    op, debt, bps, sales = series("영업이익"), series("부채비율"), series("BPS"), series("매출액")
+    out = {"quarter": keys[-1] if keys else None, "op_latest": None, "op_yoy": None, "op_prev": None,
+           "sales_yoy": None, "op_ttm": None, "debt_ratio": None, "bps": None}
     if not keys:
         return out
     out["op_latest"] = op[-1]
@@ -131,9 +131,12 @@ def parse_fundamentals(j: dict) -> dict:
         out["op_ttm"] = sum(op[-4:])
     prev = str(int(keys[-1]) - 100)  # 전년 동기
     if prev in keys:
-        base = op[keys.index(prev)]
+        base, sbase = op[keys.index(prev)], sales[keys.index(prev)]
+        out["op_prev"] = base
         if base and base > 0 and op[-1] is not None:
             out["op_yoy"] = op[-1] / base - 1
+        if sbase and sbase > 0 and sales[-1] is not None:
+            out["sales_yoy"] = sales[-1] / sbase - 1
     return out
 
 

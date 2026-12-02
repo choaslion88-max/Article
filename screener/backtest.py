@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 
 from .config import Config
-from .screen import b_condition_names, load_market
+from .screen import A_NAMES, b_condition_names, load_market
 
 
 def simulate(df: pd.DataFrame, signal: pd.Series, cfg: Config) -> list[dict]:
@@ -82,20 +82,21 @@ def run_set(frames: dict, names: list[str], cfg: Config) -> pd.DataFrame:
     return pd.DataFrame(out)
 
 
-def backtest(cfg: Config, years: int = 5) -> dict[str, pd.DataFrame]:
-    uni, frames, _ = load_market(cfg, years)
-    names = b_condition_names(cfg)
+def backtest(cfg: Config, years: int = 5, screen: str = "A") -> dict[str, pd.DataFrame]:
+    uni, frames, _, _ = load_market(cfg, years, earnings=screen == "A")
+    names = A_NAMES if screen == "A" else b_condition_names(cfg)
     tr = run_set(frames, names, cfg)
     if not tr.empty:
         tr.insert(1, "name", tr["code"].map(uni["name"]))
 
     rows = [{"variant": "전체 조건", **summarize(tr)}]
     for drop in names:  # 조건을 하나씩 뺐을 때
+        if screen == "A" and drop == "a_window":
+            continue  # 실적 공개 구간 자체를 빼면 다른 전략이 된다
         rows.append({"variant": f"- {drop} 제외",
                      **summarize(run_set(frames, [x for x in names if x != drop], cfg))})
-    other = "b_ma120"
-    if other not in names:
-        rows.append({"variant": f"+ {other} 추가", **summarize(run_set(frames, names + [other], cfg))})
+    if screen == "B" and "b_ma120" not in names:
+        rows.append({"variant": "+ b_ma120 추가", **summarize(run_set(frames, names + ["b_ma120"], cfg))})
 
     by_year = pd.DataFrame()
     if not tr.empty:

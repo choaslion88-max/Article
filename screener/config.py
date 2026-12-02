@@ -15,8 +15,12 @@ class Config:
     min_listing_days: int = 250       # 상장 1년(약 250거래일) 미만 제외
     use_market_filter: bool = True    # 지수 추세 필터 사용 여부
 
-    # 스크린 A (실적형, 컨센서스 없을 때의 대체 조건)
-    a_min_op_yoy: float = 0.30        # 영업이익 전년 동기 대비 +30% 이상
+    # 스크린 A (실적 발표 후 추가 반영형). 컨센서스 데이터가 없어 전년 동기 대비 성장률을 쓴다.
+    a_min_op_yoy: float = 0.20        # 영업이익 전년 동기 대비 +20% 이상 (흑자 전환 포함)
+    a_min_sales_yoy: float = 0.0      # 매출 전년 동기 대비 플러스
+    a_max_days: int = 5               # 실적 공개 후 1~5거래일
+    a_max_post_ret: float = 0.10      # 공개 전일 종가 대비 0~+10%
+    a_min_vol_mult: float = 1.5       # 공개일(또는 다음 날) 거래량 >= 직전 20일 평균의 1.5배
 
     # 스크린 B (낙폭과대 역추세형)
     b_ret5: float = -0.10             # 5일 등락률 -10% 이하

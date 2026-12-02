@@ -3,3 +3,7 @@ __pycache__/
 out/
 *.pyc
 .pytest_cache/
+dart_key.txt
+build/
+dist/
+*.spec
