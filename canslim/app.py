@@ -16,6 +16,7 @@ import pandas as pd
 
 import buypoint
 import datacache
+import autoscan
 import health
 import screener
 import session
@@ -198,6 +199,7 @@ class App(tk.Tk):
         self._build()
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self.after(100, self._poll)
+        self.after(600, lambda: autoscan.startup_notice("canslim", self.log, self))
         if self.cfg["watchlist"]:
             self._refill_watch()
 
@@ -252,6 +254,7 @@ class App(tk.Tk):
         ent.pack(side="left")
         ent.bind("<Return>", lambda e: self.add_watch_input())
         ttk.Button(row2, text="추가", command=self.add_watch_input).pack(side="left", padx=4)
+        autoscan.tk_button(row2, "canslim", self.log, before_save=lambda: settings.save(self._collect_cfg()))
 
         self.mkt = ttk.Label(self, text="시장 방향(M): 스캔 후 표시", padding=(8, 2), foreground="#1a5fb4")
         self.mkt.pack(fill="x")
@@ -642,6 +645,10 @@ class App(tk.Tk):
         self._fill(self.tree_lead, ldf)
         self._fill(self.tree_turn, tdf)
         self.nb.select(0)
+        try:
+            autoscan.save_canslim_snapshot(ldf, tdf, bdf)          # 나중에 '그때의 판정'으로 검증할 자료
+        except Exception:  # noqa: BLE001
+            pass
         hw = getattr(self, "health", [])
         self._idle(f"완료: 주도주 {len(ldf)} / 추세전환 {len(tdf)}" + (f" / ⚠ 데이터 경고 {len(hw)}" if hw else ""))
         self.log(f"스캔 완료 — 주도주 {len(ldf)}종목, 추세전환 {len(tdf)}종목")
@@ -1167,6 +1174,9 @@ def selftest():
 
 
 if __name__ == "__main__":
+    if "--auto" in sys.argv or "--auto-selftest" in sys.argv:      # 매일 자동 스캔 (창 없이)
+        import autoscan as _auto
+        os._exit(_auto.main("canslim", selftest="--auto-selftest" in sys.argv))
     if "--selftest" in sys.argv:
         selftest()
     App().mainloop()

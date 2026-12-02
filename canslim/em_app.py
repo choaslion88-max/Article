@@ -15,6 +15,7 @@ from tkinter import ttk, messagebox, filedialog
 import pandas as pd
 
 import datacache
+import autoscan
 import earnmom as em
 import health
 import screener
@@ -210,6 +211,7 @@ class App(tk.Tk):
         self._build()
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self.after(100, self._poll)
+        self.after(600, lambda: autoscan.startup_notice("earnmom", self.log, self))
 
     # ------------------------------------------------------------------ UI
     def _build(self):
@@ -235,6 +237,7 @@ class App(tk.Tk):
         ttk.Button(top, text="CSV 저장", command=self.save_csv).pack(side="left")
         ttk.Button(top, text="도움말", command=self.help).pack(side="left", padx=6)
         self.var_cache = datacache.tk_controls(top, c.get("use_cache", True), self.log)
+        autoscan.tk_button(top, "earnmom", self.log, before_save=lambda: em.save_settings(self._collect()))
 
         row2 = ttk.Frame(self, padding=(8, 2))
         row2.pack(fill="x")
@@ -799,6 +802,9 @@ def selftest():
 
 
 if __name__ == "__main__":
+    if "--auto" in sys.argv or "--auto-selftest" in sys.argv:      # 매일 자동 스캔 (창 없이)
+        import autoscan as _auto
+        os._exit(_auto.main("earnmom", selftest="--auto-selftest" in sys.argv))
     if "--selftest" in sys.argv:
         selftest()
     App().mainloop()

@@ -15,6 +15,7 @@ from tkinter import ttk, messagebox, filedialog
 import pandas as pd
 
 import catalyst as cat
+import autoscan
 import datacache
 import health
 import inflection as ei
@@ -155,6 +156,7 @@ class App(tk.Tk):
         self._refresh_my()
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self.after(100, self._poll)
+        self.after(600, lambda: autoscan.startup_notice("inflection", self.log, self))
 
     # ------------------------------------------------------------------ UI
     def _build(self):
@@ -191,6 +193,7 @@ class App(tk.Tk):
         ttk.Checkbutton(row2, text="📡 이벤트 먼저 찾기 — 최근 공시(SEC 전문 검색)·증권사 리포트 제목에서 촉매 문구가 나온 종목도 조사 (유니버스 밖 포함, 선택한 시장만)",
                         variable=self.var_disc).pack(side="left")
         self.var_cache = datacache.tk_controls(row2, c.get("use_cache", True), self.log)
+        autoscan.tk_button(row2, "inflection", self.log, before_save=lambda: ei.save_settings(self._collect()))
         self.ai_lbl = ttk.Label(row2, foreground="#6c3483")
         self.ai_lbl.pack(side="left", padx=12)
         self._ai_label()
@@ -846,6 +849,9 @@ def selftest():
 
 
 if __name__ == "__main__":
+    if "--auto" in sys.argv or "--auto-selftest" in sys.argv:      # 매일 자동 스캔 (창 없이)
+        import autoscan as _auto
+        os._exit(_auto.main("inflection", selftest="--auto-selftest" in sys.argv))
     if "--selftest" in sys.argv:
         selftest()
     App().mainloop()

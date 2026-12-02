@@ -20,6 +20,8 @@ jobs:
         run: python -m pip install -r requirements.txt pyinstaller pytest
       - name: Test
         run: python -m pytest -q tests
+      - name: Task Scheduler self-test (매일 자동 스캔 등록·조회·해제)
+        run: python wintask.py
       - name: Build exe
         run: >
           python -m PyInstaller --noconfirm --onefile --windowed --name CANSLIM_Screener
@@ -32,6 +34,16 @@ jobs:
           $p = Start-Process -FilePath dist\CANSLIM_Screener.exe -ArgumentList "--selftest" -Wait -PassThru
           Get-Content selftest.log -ErrorAction SilentlyContinue
           if ($p.ExitCode -ne 0) { exit 1 }
+      - name: Auto-scan self-test (canslim)
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $env:APPDATA = "$PWD\autotest_canslim"
+          New-Item -ItemType Directory -Force -Path $env:APPDATA | Out-Null
+          $p = Start-Process -FilePath dist\CANSLIM_Screener.exe -ArgumentList "--auto-selftest" -Wait -PassThru
+          $last = "$env:APPDATA\StockScreenerCache\auto\canslim_last.json"
+          Get-Content $last -ErrorAction SilentlyContinue
+          if ($p.ExitCode -ne 0 -or -not (Test-Path $last)) { exit 1 }
       - name: Build exe (실적 모멘텀 스크리너)
         run: >
           python -m PyInstaller --noconfirm --onefile --windowed --name EarningsMomentum_Screener
@@ -44,6 +56,16 @@ jobs:
           $p = Start-Process -FilePath dist\EarningsMomentum_Screener.exe -ArgumentList "--selftest" -Wait -PassThru
           Get-Content selftest_em.log -ErrorAction SilentlyContinue
           if ($p.ExitCode -ne 0) { exit 1 }
+      - name: Auto-scan self-test (earnmom)
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $env:APPDATA = "$PWD\autotest_earnmom"
+          New-Item -ItemType Directory -Force -Path $env:APPDATA | Out-Null
+          $p = Start-Process -FilePath dist\EarningsMomentum_Screener.exe -ArgumentList "--auto-selftest" -Wait -PassThru
+          $last = "$env:APPDATA\StockScreenerCache\auto\earnmom_last.json"
+          Get-Content $last -ErrorAction SilentlyContinue
+          if ($p.ExitCode -ne 0 -or -not (Test-Path $last)) { exit 1 }
       - name: Build exe (실적 변곡점 스크리너)
         run: >
           python -m PyInstaller --noconfirm --onefile --windowed --name EarningsInflection_Screener
@@ -56,6 +78,16 @@ jobs:
           $p = Start-Process -FilePath dist\EarningsInflection_Screener.exe -ArgumentList "--selftest" -Wait -PassThru
           Get-Content selftest_ei.log -ErrorAction SilentlyContinue
           if ($p.ExitCode -ne 0) { exit 1 }
+      - name: Auto-scan self-test (inflection)
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $env:APPDATA = "$PWD\autotest_inflection"
+          New-Item -ItemType Directory -Force -Path $env:APPDATA | Out-Null
+          $p = Start-Process -FilePath dist\EarningsInflection_Screener.exe -ArgumentList "--auto-selftest" -Wait -PassThru
+          $last = "$env:APPDATA\StockScreenerCache\auto\inflection_last.json"
+          Get-Content $last -ErrorAction SilentlyContinue
+          if ($p.ExitCode -ne 0 -or -not (Test-Path $last)) { exit 1 }
       - uses: actions/upload-artifact@v4
         with:
           name: CANSLIM_Screener-windows

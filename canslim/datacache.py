@@ -156,7 +156,7 @@ def stats_text(reset=True):
         return ""
     names = {"price": "가격", "yahoo_trend": "전망치", "yahoo_info": "기업 정보", "yahoo_hist": "실적 발표 이력",
              "yahoo_qstmt": "분기 재무", "yahoo_astmt": "연간 재무", "naver": "네이버", "universe": "종목 목록",
-             "sec": "SEC 공시", "dart": "DART", "research": "리포트", "ai": "AI 분석"}
+             "sec": "SEC 공시", "dart": "DART", "research": "리포트", "ai": "AI 분석", "wise": "네이버 컨센서스"}
     return "저장 데이터 재사용 — " + ", ".join(f"{names.get(k, k)} {v[0]:,}/{v[0] + v[1]:,}" for k, v in sorted(items))
 
 
