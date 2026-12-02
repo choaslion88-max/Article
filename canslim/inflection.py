@@ -120,10 +120,24 @@ def fetch_one(ticker: str, market: str):
         rec[f"{tag}_up30"] = _get(rv, per, "upLast30days")
         rec[f"{tag}_down30"] = _get(rv, per, "downLast30days")
     rec["fy0_eps"] = rec.pop("fy1_ago")
+    fill = None
+    if market != "US" and _m(rec.get("fy1_eps")) and _m(rec.get("fy2_eps")):
+        import krcons                                   # Yahoo 에 전망치가 정말 없는 국장 종목 → 네이버 컨센서스
+        fill = krcons.safe_consensus(ticker[:6]) or None
+    if fill:
+        for tag in ("fy1", "fy2"):
+            for k in ("eps", "eps_7d", "eps_30d", "eps_90d"):
+                rec[f"{tag}_{k}"] = fill.get(f"{tag}_{k}")
+            rec[f"{tag}_analysts"] = fill.get("analysts")
+            rec[f"{tag}_up30"] = rec[f"{tag}_down30"] = None
+        rec["fy0_eps"] = fill.get("fy0_eps") if not _m(fill.get("fy0_eps")) else rec.get("fy0_eps")
+        rec["est_src"] = fill["est_src"]
     rec.pop("fy2_ago", None)
     rec["rev0"] = _get(re_, "0y", "yearAgoRevenue")
     rec["rev1"] = _get(re_, "0y", "avg")
     rec["rev2"] = _get(re_, "+1y", "avg")
+    if fill:                                              # 매출도 같은 출처로 (단위가 달라 섞지 않음)
+        rec["rev0"], rec["rev1"], rec["rev2"] = fill.get("fy0_sales"), fill.get("fy1_sales"), fill.get("fy2_sales")
     for k_in, k_out in (("trailingEps", "ttm_eps"), ("marketCap", "mcap"), ("debtToEquity", "de_ratio"),
                         ("currentRatio", "current_ratio"), ("totalCash", "cash"), ("totalDebt", "debt"),
                         ("freeCashflow", "fcf"), ("operatingCashflow", "ocf"), ("targetMeanPrice", "target_mean"),
@@ -315,6 +329,11 @@ def quant_points(r: dict):
     if not _m(n) and n < 3 and fut > 0:
         fut *= 0.5
         notes.append(f"애널리스트 {int(n)}명(신뢰 낮음)")
+    elif _m(n) and r.get("est_src") and fut > 0:
+        fut *= 0.5
+        notes.append("추정기관 수 미상(신뢰 낮음)")
+    if r.get("est_src"):
+        notes.append(f"전망치: {r['est_src']}")
     pts["미래이익"] = fut
     # --- 선반영 (25)
     gap_p = 10 * _lin(r.get("gap"), GAP_FULL)

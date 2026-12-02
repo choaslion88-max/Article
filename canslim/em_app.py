@@ -16,6 +16,7 @@ import pandas as pd
 
 import datacache
 import earnmom as em
+import health
 import screener
 import universe
 
@@ -537,6 +538,9 @@ class App(tk.Tk):
                                       top_n=o["top"], bounce_mode=o["bounce"])
             self.prices = prices
             val = em.validate(res, prices, self.bench)
+            self.health = health.check("earnmom", uni, prices, res, self.bench)
+            for w in self.health:
+                log("⚠ " + w)
             snap = em.save_snapshot(res)
             n = em.record_picks(res, top_n=o["top"])
             log(f"전망치 스냅샷 저장: {snap}")
@@ -580,11 +584,12 @@ class App(tk.Tk):
         nf = int(df["fetch_failed"].sum()) if (not df.empty and "fetch_failed" in df) else 0
         gc = rec["grade"].value_counts() if not rec.empty else pd.Series(dtype=int)
         gtxt = " ".join(f"{g}{int(gc.get(g, 0))}" for g in ("S", "A", "B", "C", "대기"))
+        hw = getattr(self, "health", [])
         self._idle(f"완료: AAII 충족 {n_aaii}" + (f" → 추세까지 {len(passed)}" if on else "")
-                   + f" / 등급 {gtxt}" + (f" / ⚠ 조회 실패 {nf}" if nf else ""))
+                   + f" / 등급 {gtxt}" + (f" / ⚠ 조회 실패 {nf}" if nf else "") + (f" / ⚠ 데이터 경고 {len(hw)}" if hw else ""))
         self.nb.select(0)
         buy = rec[rec["grade"].isin(em.BUY_GRADES)] if not rec.empty else rec
-        msg = (f"후보 {len(rec)}종목 (AAII 충족 · {em.GRADE_C_MIN}점↑ · 점수 상위 {top})\n"
+        msg = ((health.text(hw) + "\n\n") if hw else "") + (f"후보 {len(rec)}종목 (AAII 충족 · {em.GRADE_C_MIN}점↑ · 점수 상위 {top})\n"
                f"등급: S {int(gc.get('S', 0))} · A {int(gc.get('A', 0))} · B {int(gc.get('B', 0))} · "
                f"C(추가 검토) {int(gc.get('C', 0))} · 대기 {int(gc.get('대기', 0))}")
         if len(buy):

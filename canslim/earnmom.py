@@ -92,8 +92,21 @@ def fetch_one(ticker: str, market: str):
         rec[f"{tag}_growth"] = _get(ee, per, "growth")
         rec[f"{tag}_avg"] = _get(ee, per, "avg")                 # 컨센서스 표의 평균 (추세 표 'current'와 같아야 정상)
         rec[f"{tag}_year_ago"] = _get(ee, per, "yearAgoEps")     # 그 회계연도의 1년 전 실적
-    # 전망치 검증용: 회계연도 종료일, 직전 회계연도 말·최근 분기, 통화
+    # 국장: Yahoo 에 전망치가 정말 없으면 네이버 컨센서스(WiseReport)로 보충 — 상향·하향 건수는 없음
     ends = tv.get("ends") or {}
+    if market != "US" and _missing(rec.get("fy1_eps")) and _missing(rec.get("fy2_eps")):
+        import krcons
+        c = krcons.safe_consensus(ticker[:6])
+        if c:
+            for tag in ("fy1", "fy2"):
+                for k in ("eps", "eps_7d", "eps_30d", "eps_90d"):
+                    rec[f"{tag}_{k}"] = c.get(f"{tag}_{k}")
+                rec[f"{tag}_eps_60d"] = rec[f"{tag}_up30"] = rec[f"{tag}_down30"] = rec[f"{tag}_avg"] = None
+                rec[f"{tag}_analysts"] = c.get("analysts")
+            rec["fy1_year_ago"], rec["fy2_year_ago"] = c.get("fy0_eps"), c.get("fy1_eps")
+            rec["est_src"] = c["est_src"]
+            ends = {"0y": c.get("fy1_end"), "+1y": c.get("fy2_end")}
+    # 전망치 검증용: 회계연도 종료일, 직전 회계연도 말·최근 분기, 통화
     rec["fy1_end"], rec["fy2_end"] = ends.get("0y"), ends.get("+1y")
     rec["last_fye"], rec["mrq"] = _ts_date(info.get("lastFiscalYearEnd")), _ts_date(info.get("mostRecentQuarter"))
     ccy = None
@@ -102,7 +115,7 @@ def fetch_one(ticker: str, market: str):
             ccy = str(tr["currency"].dropna().iloc[0])
         except (IndexError, KeyError):
             ccy = None
-    rec["eps_ccy"] = ccy or info.get("financialCurrency")
+    rec["eps_ccy"] = ("KRW" if rec.get("est_src") else ccy) or info.get("financialCurrency")
     rec["price_ccy"] = info.get("currency")
     # 어닝서프라이즈 (최근 4개 분기)
     if eh is not None and not eh.empty and "surprisePercent" in eh.columns:
@@ -333,6 +346,8 @@ def verify_estimates(r: dict, today=None):
             soft.append(f"{lab} 전망치 표 불일치({c:.2f} vs {a:.2f})")
     if mis:
         soft.append(f"통화 다름(EPS {r.get('eps_ccy')}, 주가 {r.get('price_ccy')}) — PER 계산 제외")
+    if r.get("est_src"):
+        soft.append(f"전망치 출처: {r['est_src']} — 최근 3개월 평균, 상향·하향 건수 없음")
     r["data_hard"] = ", ".join(dict.fromkeys(hard))
     r["data_soft"] = ", ".join(dict.fromkeys(soft))
     r["data_ok"] = not hard
@@ -1178,7 +1193,7 @@ SNAP_COLS = ["ticker", "name", "market", "price", "fy1_eps", "fy1_eps_7d", "fy1_
              "fy1_end", "fy2_end", "fy1_year_ago", "fy1_avg", "fy2_avg", "last_fye", "mrq", "eps_ccy", "price_ccy",
              "fy_roll", "fy1_up30v", "fy1_down30v", "fy2_up30v", "fy2_down30v", "data_hard", "data_soft",
              "pe_fwd", "pe_fwd_basis", "pe_sector", "pe_hist_med", "pe_trailing", "sector", "industry",
-             "verdict", "method", "grade"]
+             "verdict", "method", "grade", "est_src"]
 
 
 def save_snapshot(res: pd.DataFrame, when: dt.datetime | None = None):

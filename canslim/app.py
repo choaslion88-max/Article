@@ -16,6 +16,7 @@ import pandas as pd
 
 import buypoint
 import datacache
+import health
 import screener
 import session
 import settings
@@ -603,7 +604,8 @@ class App(tk.Tk):
             self.q.put(("market", self._market_text(bench)))
 
             leaders, turns = [], []
-            for label, uni in self._universe(o, log):
+            groups = self._universe(o, log)
+            for label, uni in groups:
                 log(f"===== {label} 스캔 ({len(uni)}종목) =====")
                 l, t = screener.run_scan(
                     uni, bench, top_n=o["top"], log=log, store=self.prices,
@@ -611,6 +613,9 @@ class App(tk.Tk):
                 leaders.append(l)
                 turns.append(t)
             self._eval_watch(bench, log)
+            self.health = health.check("canslim", [u for _, g in groups for u in g], self.prices, None, bench)
+            for w in self.health:
+                log("⚠ " + w)
             datacache.finish_log(log)
             self.q.put(("done", (_concat(leaders), _concat(turns))))
         except Exception:  # noqa: BLE001
@@ -637,8 +642,11 @@ class App(tk.Tk):
         self._fill(self.tree_lead, ldf)
         self._fill(self.tree_turn, tdf)
         self.nb.select(0)
-        self._idle(f"완료: 주도주 {len(ldf)} / 추세전환 {len(tdf)}")
+        hw = getattr(self, "health", [])
+        self._idle(f"완료: 주도주 {len(ldf)} / 추세전환 {len(tdf)}" + (f" / ⚠ 데이터 경고 {len(hw)}" if hw else ""))
         self.log(f"스캔 완료 — 주도주 {len(ldf)}종목, 추세전환 {len(tdf)}종목")
+        if hw:
+            messagebox.showwarning("데이터 이상 경고", health.text(hw) + "\n\n결과를 믿기 전에 위 내용을 확인하세요.")
         self._alert(bdf)
 
     def _alert(self, bdf):

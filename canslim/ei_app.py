@@ -16,6 +16,7 @@ import pandas as pd
 
 import catalyst as cat
 import datacache
+import health
 import inflection as ei
 import screener
 import universe
@@ -631,6 +632,9 @@ class App(tk.Tk):
                                       sec_ua=o["sec_ua"], ai=o["ai"],
                                       markets={m for m, on in (("KR", o["kr"]), ("US", o["us"])) if on})
             self.prices = prices
+            self.health = health.check("inflection", uni, prices, res, self.bench)
+            for w in self.health:
+                log("⚠ " + w)
             snap = ei.save_snapshot(res)
             n = ei.record_picks(res)
             log(f"스냅샷 저장: {snap} · 추적 목록 {n}건 기록")
@@ -664,9 +668,12 @@ class App(tk.Tk):
         nb = int((inv["verdict"] == ei.BUY).sum()) if not inv.empty else 0
         ni = int((inv["verdict"] == ei.IDEA).sum()) if not inv.empty else 0
         nf = int(df["error"].notna().sum()) if "error" in df else 0
-        self._idle(f"완료: 🚀 {nb} · 💡 {ni} / 촉매 조사 {len(inv)}" + (f" / ⚠ 조회 실패 {nf}" if nf else ""))
+        hw = getattr(self, "health", [])
+        self._idle(f"완료: 🚀 {nb} · 💡 {ni} / 촉매 조사 {len(inv)}" + (f" / ⚠ 조회 실패 {nf}" if nf else "")
+                   + (f" / ⚠ 데이터 경고 {len(hw)}" if hw else ""))
         self.nb.select(0)
-        msg = f"촉매 조사 {len(inv)}종목 중  🚀 변곡점 후보 {nb}종목 · 💡 촉매 있음·전망 미반영 {ni}종목"
+        msg = ((health.text(hw) + "\n\n") if hw else "") + \
+            f"촉매 조사 {len(inv)}종목 중  🚀 변곡점 후보 {nb}종목 · 💡 촉매 있음·전망 미반영 {ni}종목"
         for v in (ei.BUY, ei.IDEA):
             sub = inv[inv["verdict"] == v].head(10) if not inv.empty else inv
             if len(sub):
