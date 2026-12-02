@@ -20,6 +20,8 @@ python -m screener scan
 python -m screener backtest
 ```
 
+스크린 B 변형(ATR 완화, 반등 확인, 청산 규칙) 비교는 `python -m screener experiments`.
+
 옵션: `--no-market`(지수 추세 필터 끄고 후보만 보기), `--ma120`(스크린 B에 종가 > 120일선 추가), `--years N`. 결과 CSV는 `out/`에 저장됩니다.
 
 데이터: 종목·시총·분기 재무는 네이버 모바일 증권, 일봉은 야후 파이낸스(당일 캐시 `.cache/`).

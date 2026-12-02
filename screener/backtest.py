@@ -67,6 +67,8 @@ def summarize(tr: pd.DataFrame) -> dict:
         "stop_rate": round((tr["reason"] == "stop").mean() * 100, 1),
         "time_rate": round((tr["reason"] == "time").mean() * 100, 1),
         "avg_ret": round(r.mean() * 100, 2),
+        "payoff": round(r[r > 0].mean() / -r[r <= 0].mean(), 2) if (r > 0).any() and (r <= 0).any() else None,
+        "profit_factor": round(r[r > 0].sum() / -r[r <= 0].sum(), 2) if (r <= 0).any() else None,
         "median_ret": round(r.median() * 100, 2),
         "avg_days": round(tr["days"].mean(), 1),
     }
