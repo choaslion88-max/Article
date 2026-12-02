@@ -146,6 +146,10 @@ def test_tracking_exit_outcome():
     df2 = pd.DataFrame({"Close": c2, "High": c2 * 1.01, "Low": c2 * 0.99}, index=idx)
     _, det2 = em.tracking(picks, {"A": df2}, {})
     assert det2.iloc[0]["손절·매도 결과"].startswith("손절")
+    # 대기 종목: 손절가가 '앞으로 살 자리' 기준이라 선정가보다 높음 → 손절로 치지 않는다
+    wait = picks.assign(stop=110.0, target1=140.0)
+    _, det3 = em.tracking(wait, {"A": df2}, {})
+    assert det3.iloc[0]["손절·매도 결과"].startswith("- (대기 종목")
 
 
 def test_fetch_failures_are_retried_and_flagged(monkeypatch):
@@ -234,34 +238,32 @@ def test_timing_breakout_buy_now():
 
 
 # ---------------- ③ 전망치 데이터 검증 ----------------
-def test_fy_rollover_mismatch_invalidates_revision():
-    # 9월 결산 기업: 올해(0y)가 2027-09 결산으로 바뀐 지 20일, 30일 전 값(5.05)이 작년 실적(5.0)에 더 가까움 → 지난 회계연도 값
-    r = base(fy1_end="2027-09-30", data_date="2026-10-20", fy1_eps=6.0, fy1_eps_30d=5.05, fy1_year_ago=5.0,
-             fy2_eps=7.0, fy2_eps_30d=6.0)
-    assert r["fy_roll"] == "확실" and r["fy1_rev30"] is None and r["fy2_rev30"] is None
-    assert not r["data_ok"] and "회계연도" in r["data_hard"]
-    ok, _, fails = em.aaii_check(r)
-    assert not ok and any("회계연도 전환" in f for f in fails)
-    assert em.score(r)[1]["전망상향"] <= 10                                  # 상향률 점수 없음
+def test_fy_rollover_is_shown_but_not_invalidated():
+    # Yahoo 는 같은 회계연도 기준으로 과거 값을 준다(실데이터로 확인) → 전환 직후라도 30일 비교를 그대로 쓴다.
+    # 10월 결산 KEYS 형: 올해(0y)가 2027-10 결산으로 넘어간 지 32일, 30일 전 13.93 → 지금 15.23 (작년 실적 11.72)
+    r = base(fy1_end="2027-10-31", data_date="2026-12-02", fy1_eps=15.23, fy1_eps_30d=13.93, fy1_year_ago=11.72,
+             fy2_eps=17.28, fy2_eps_30d=15.80, price=300.0)
+    assert r["fy_roll"] == "가능" and abs(r["fy1_rev30"] - (15.23 / 13.93 - 1)) < 1e-12 and r["data_ok"]
+    assert "전환" in r["fy_check"] and em.aaii_check(r)[0]
+    # 전망이 내려가 작년 실적에 가까워진 경우(QCOM 형)도 데이터 오류로 보지 않는다 — 그냥 하향
+    q = base(fy1_end="2027-09-30", data_date="2026-12-02", fy1_eps=9.62, fy1_eps_30d=10.18, fy1_year_ago=10.54)
+    assert q["data_ok"] and q["fy1_rev30"] < 0 and "회계연도" not in q["data_hard"]
+    # 결산 직후 20일(확실 구간)이고 작년 실적이 없어도 무효 처리하지 않음
+    s = base(fy1_end="2027-09-30", data_date="2026-10-20", fy1_year_ago=None)
+    assert s["fy_roll"] == "확실" and s["fy1_rev30"] is not None and s["data_ok"] and s["data_soft"] == ""
 
 
-def test_fy_rollover_same_year_kept():
-    # 전환 가능 구간(70일)이지만 30일 전 값이 지금 전망 쪽에 가까움(같은 회계연도) → 그대로 사용
-    r = base(fy1_end="2027-09-30", data_date="2026-12-09", fy1_eps=6.0, fy1_eps_30d=5.7, fy1_year_ago=4.0)
-    assert r["fy_roll"] == "가능" and abs(r["fy1_rev30"] - (6.0 / 5.7 - 1)) < 1e-12 and r["data_ok"]
-    # 전환 가능 구간인데 작년 실적이 없으면 값은 쓰되 '추가 검토'
-    r2 = base(fy1_end="2027-09-30", data_date="2026-12-09", fy1_year_ago=None)
-    assert r2["data_ok"] and "검증 불가" in r2["data_soft"]
+def test_fy_rollover_classification():
+    assert base(fy1_end="2027-09-30", data_date="2026-12-09")["fy_roll"] == "가능"
     # 6월 결산 기업이 9월 분기 실적까지 발표 → 연간 발표(전환)는 오래전 → '아님'
-    r5 = base(fy1_end="2027-06-30", mrq="2026-09-30", data_date="2026-11-15", fy1_eps_30d=5.0, fy1_year_ago=5.0)
-    assert r5["fy_roll"] == "아님" and r5["fy1_rev30"] is not None
+    r5 = base(fy1_end="2027-06-30", mrq="2026-09-30", data_date="2026-11-15")
+    assert r5["fy_roll"] == "아님" and r5["fy_check"] == "일치"
     # 12월 결산 기업의 11월 → 전환과 무관
-    r3 = base(fy1_end="2026-12-31", data_date="2026-11-30", fy1_year_ago=5.0)
-    assert r3["fy_roll"] == "아님" and r3["fy_check"] == "일치"
+    assert base(fy1_end="2026-12-31", data_date="2026-11-30")["fy_roll"] == "아님"
     # 날짜 정보가 없으면 last_fye·mrq 로 판단: 방금 연간 실적을 발표(mrq == last_fye)했고 20일 지남
-    r4 = base(last_fye="2026-09-30", mrq="2026-09-30", data_date="2026-10-20", fy1_eps=6.0, fy1_eps_30d=5.0,
-              fy1_year_ago=5.0)
-    assert r4["fy_roll"] == "확실" and r4["fy1_rev30"] is None
+    r4 = base(last_fye="2026-09-30", mrq="2026-09-30", data_date="2026-10-20")
+    assert r4["fy_roll"] == "확실" and r4["fy1_rev30"] is not None
+    assert base()["fy_roll"] == "모름" and "확인 불가" in base()["fy_check"]
 
 
 def test_loss_and_small_base():

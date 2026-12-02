@@ -40,6 +40,10 @@ def _get(row, key, default=None):
     return default if _m(v) else v
 
 
+def _stop_now(now, stop, price):
+    return stop if now and stop is not None and price is not None and stop < price else None
+
+
 def combine(em_res: pd.DataFrame, ei_res: pd.DataFrame):
     """두 결과를 종목별로 묶어 종합 표를 만든다. 반환 DataFrame (종합 판단 순서로 정렬)."""
     e = {r["ticker"]: r for r in em_res.to_dict("records")} if em_res is not None and not em_res.empty else {}
@@ -86,7 +90,8 @@ def combine(em_res: pd.DataFrame, ei_res: pd.DataFrame):
             "method": _get(a, "method") or _get(b, "t_method", "-"),
             "zone_lo": _get(a, "zone_lo") if a is not None else _get(b, "t_zone_lo"),
             "zone_hi": _get(a, "zone_hi") if a is not None else _get(b, "t_zone_hi"),
-            "stop": _get(a, "timing_stop") if a is not None else _get(b, "t_stop"),
+            # 차트 손절가는 '지금 매수 구간'일 때만 (대기 종목의 손절가는 앞으로 살 자리 기준이라 현재가보다 높을 수 있음)
+            "stop": _stop_now(now, _get(a, "timing_stop") if a is not None else _get(b, "t_stop"), _get(src, "price")),
             "review_line": _get(b, "review_line"),
             "sector": _get(src, "sector"), "industry": _get(src, "industry"),
         })

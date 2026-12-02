@@ -147,7 +147,7 @@ class App(tk.Tk):
         prog.pack(fill="x")
         self.pbar = ttk.Progressbar(prog, mode="determinate")
         self.pbar.pack(side="left", fill="x", expand=True)
-        self.plabel = ttk.Label(prog, text="대기 중", width=44)
+        self.plabel = ttk.Label(prog, text="대기 중", width=52)
         self.plabel.pack(side="left", padx=6)
         logf = ttk.Frame(self, padding=(8, 0, 8, 8))
         logf.pack(fill="x", side="bottom")
@@ -391,8 +391,9 @@ class App(tk.Tk):
         c = self.combo["combo"] if not self.combo.empty else pd.Series(dtype=str)
         n_both, n_now = int(c.isin([earnscan.BOTH_NOW, earnscan.BOTH_WAIT]).sum()), int((c == earnscan.BOTH_NOW).sum())
         hw = self.health
-        self._idle(f"완료: ⭐ 둘 다 {n_both}(🟢 {n_now}) | 변곡점 {st2} | 모멘텀 {st1}"
-                   + (f" | ⚠ 데이터 경고 {len(hw)}" if hw else ""))
+        self.log(f"결과 — ⭐ 둘 다 충족 {n_both}(🟢 {n_now}) | 변곡점 {st2} | 모멘텀 {st1}")
+        self._idle(f"완료: ⭐ 둘 다 {n_both}(🟢 {n_now})" + (f" · ⚠ 데이터 경고 {len(hw)}" if hw else "")
+                   + " — 자세한 수는 아래 로그")
         self.nb.select(0)
         msg = (health.text(hw) + "\n\n") if hw else ""
         msg += f"⭐ 두 전략 모두 충족 {n_both}종목 (그중 🟢 지금 매수 구간 {n_now})"
@@ -404,6 +405,12 @@ class App(tk.Tk):
                 + (f" · 매수 구간 {r['zone_txt']} · 손절 {fmt('stop', r)}" if r.get("timing") == em.NOW_BUY else "")
                 for r in top)
         msg += f"\n\n{sum2}\n{sum1}"
+        e = out["em"]
+        nf = int(e["fetch_failed"].sum()) if e is not None and not e.empty and "fetch_failed" in e else 0
+        if nf:
+            names = ", ".join(str(x) for x in e[e["fetch_failed"]]["name"].head(8))
+            msg += (f"\n\n⚠ Yahoo 요청 제한 등으로 전망치를 받지 못한 종목 {nf}개는 판정에서 빠졌습니다 ({names}"
+                    f"{' …' if nf > 8 else ''}). 몇 분 뒤 다시 스캔하면 받은 종목은 건너뛰고 실패한 종목만 이어서 받습니다.")
         warns = getattr(self.mom, "warns", None)
         if warns:
             msg += "\n\n⚠ 분산 점검 (모멘텀 매수 가능 종목)\n" + "\n".join("• " + w for w in warns[:4])

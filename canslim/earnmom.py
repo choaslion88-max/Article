@@ -226,8 +226,8 @@ def revision(cur, ago):
 # ======================================================================
 SMALL_BASE_YIELD = 0.005      # 30일 전 EPS ÷ 주가 < 0.5% (PER 200배↑) → 0에 가까운 기저, 상향률 왜곡
 COUNT_MOVE = 0.01             # 전망치가 1% 넘게 움직였는데 상향·하향 모두 0건 → 수정 건수 데이터 불일치
-ROLL_SURE_DAYS = 30           # 직전 회계연도 말 이후 30일 이내에 '올해'가 새 회계연도로 바뀌어 있음 → 30일 비교가 두 회계연도에 걸침
-ROLL_MAYBE_DAYS = 120         # 30~120일: 연간 실적 발표(=전환)가 최근 30일 안이었을 수 있음
+ROLL_SURE_DAYS = 30           # 직전 회계연도 말 이후 30일 이내에 '올해'가 이미 새 회계연도 (표시용)
+ROLL_MAYBE_DAYS = 120         # 30~120일: 연간 실적 발표(=전환)가 최근 30일 안이었을 수 있음 (표시용)
 TABLE_MISMATCH = 0.02         # 추세 표 'current'와 컨센서스 표 'avg'가 2% 넘게 다름
 
 
@@ -289,15 +289,10 @@ def fy_rollover(r: dict, today=None):
     return "아님"
 
 
-def _logdist(a, b):
-    if _missing(a) or _missing(b) or a <= 0 or b <= 0:
-        return None
-    return abs(float(np.log(a / b)))
-
-
 def verify_estimates(r: dict, today=None):
     """전망치 데이터 검증. r 에 검증된 값(fy*_rev30, fy*_up30v, fy*_down30v)과 사유를 채운다.
-    hard(판정 불가 → 해당 값 None) 와 soft(값은 쓰되 '추가 검토') 를 구분한다."""
+    hard(판정 불가 → 해당 값 None) 와 soft(값은 쓰되 '추가 검토') 를 구분한다.
+    회계연도 전환은 표시만 한다 (Yahoo 가 같은 회계연도 기준으로 과거 값을 주는 것을 실데이터로 확인)."""
     price = r.get("price")
     mis = _ccy_mismatch(r)
     hard, soft = [], []
@@ -307,28 +302,14 @@ def verify_estimates(r: dict, today=None):
         r[f"{tag}_rev30"], r[f"{tag}_rev_note"] = rev, note
         if rev is None and note and note != "데이터 없음":
             hard.append(f"{lab}: {note.split(' — ')[0]}")
-    # 2) 같은 회계연도 비교인지 — '올해'가 최근 30일 안에 새 회계연도로 바뀌었으면 30일 전 값은 지난 회계연도일 수 있다.
-    #    지난 회계연도 전망은 발표 직전 실적과 거의 같으므로, 30일 전 값이 '작년 실적(yearAgoEps)'에 더 가까우면 불일치로 본다.
+    # 2) 같은 회계연도 비교인지 — Yahoo 의 '올해(0y)'는 연간 실적 발표 때 다음 회계연도로 넘어간다.
+    #    실데이터 확인(2026-12-02, 최근 75일 안에 전환된 29종목): 30·60·90일 전 값은 '새 회계연도'의 과거 전망이었다
+    #    (예: 10월 결산 KEYS 의 90일 전 값이 작년 실적보다 +16.5%, AMAT +43.8% — 지난 회계연도 전망일 수 없음).
+    #    즉 Yahoo 는 같은 회계연도 기준으로 과거 값을 주므로 무효 처리하지 않고, 전환 구간이라는 표시만 남긴다.
     roll = fy_rollover(r, today)
     r["fy_roll"] = roll
-    e1, e30, ya = r.get("fy1_eps"), r.get("fy1_eps_30d"), r.get("fy1_year_ago")
-    d_ya, d_now = _logdist(e30, ya), _logdist(e30, e1)
-    prev_like = d_ya is not None and d_now is not None and d_ya < d_now
-    fy_txt = "확인 불가(회계연도 정보 없음)" if roll == "모름" else "일치"
-    if roll in ("확실", "가능"):
-        if prev_like or (roll == "확실" and d_ya is None):
-            fy_txt = "불일치 의심 — 최근 회계연도 전환, 30일 전 값이 지난 회계연도 전망으로 보임"
-            for tag in ("fy1", "fy2"):
-                if r.get(f"{tag}_rev30") is not None:
-                    r[f"{tag}_rev30"] = None
-                    r[f"{tag}_rev_note"] = "회계연도 전환 직후 — 30일 전 값이 다른 회계연도일 수 있음"
-            hard.append("회계연도 전환 직후(30일 비교 무효)")
-        elif d_ya is None:
-            fy_txt = "전환 가능 — 작년 실적이 없어 검증 불가"
-            soft.append("회계연도 전환 가능(검증 불가)")
-        else:
-            fy_txt = "전환 직후지만 같은 회계연도로 확인"
-    r["fy_check"] = fy_txt
+    r["fy_check"] = {"모름": "확인 불가(회계연도 정보 없음)", "아님": "일치"}.get(
+        roll, "최근 회계연도 전환 — 과거 값도 같은(새) 회계연도 기준")
     # 3) 하향 0건과 데이터 누락 구분 — 전망치가 움직였는데 상향·하향이 모두 0이면 건수 자료가 비어 있는 것
     for tag, lab in (("fy1", "올해"), ("fy2", "내년")):
         up, dn = r.get(f"{tag}_up30"), r.get(f"{tag}_down30")
@@ -1266,6 +1247,8 @@ def _exit_outcome(df, p):
     stop, tgt = getattr(p, "stop", None), getattr(p, "target1", None)
     if _missing(stop) or _missing(tgt) or "Low" not in df or "High" not in df:
         return "-"
+    if stop >= p.price or tgt <= p.price:
+        return "- (대기 종목: 손절·매도가가 '앞으로 살 자리' 기준)"     # 선정가가 아닌 다른 매수가를 가정한 값
     path = df[df.index > pd.Timestamp(p.date)]
     for d, row in path.iterrows():
         if row["Low"] <= stop:

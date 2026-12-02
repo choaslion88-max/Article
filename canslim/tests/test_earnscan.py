@@ -43,6 +43,13 @@ def test_combine_categories_and_order():
     assert c.loc["INFW", "combo"] == earnscan.INF_WAIT and c.loc["MOMC", "combo"] == earnscan.MOM_WAIT.format(g="C")
     assert c.loc["IDEA", "combo"] == earnscan.IDEA and "NONE" not in c.index
     assert list(c.index[:2]) == ["BOTH", "BOTHW"] and c.loc["BOTH", "stop"] == 95.0
+    # 대기 종목의 손절가(앞으로 살 자리 기준, 현재가보다 높을 수 있음)는 종합 표·추적에 쓰지 않는다
+    w = earnscan.combine(pd.DataFrame([e("W", aaii_pass=True, score=90, timing_stop=288.9)]),
+                         pd.DataFrame([i("W", verdict=ei.BUY, score=70, review_line=75.0)]))
+    assert w.loc[0, "combo"] == earnscan.BOTH_WAIT and pd.isna(w.loc[0, "stop"])
+    hi = earnscan.combine(pd.DataFrame([e("H", aaii_pass=True, score=90, verdict=em.NOW_BUY, timing_stop=120.0)]),
+                          pd.DataFrame([i("H", verdict=ei.BUY, score=70)]))
+    assert pd.isna(hi.loc[0, "stop"])                                                # 현재가(100)보다 높은 손절가는 버림
     assert earnscan.combine(pd.DataFrame(), pd.DataFrame()).empty
 
 

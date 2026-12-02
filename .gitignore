@@ -5,3 +5,4 @@ canslim/dist/
 *.spec
 .pytest_cache/
 *.zip
+canslim/selftest*.log
