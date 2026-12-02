@@ -72,7 +72,7 @@ def test_record_combo_picks(monkeypatch, tmp_path):
 def test_run_shares_prices_and_downloads_only_extras(monkeypatch):
     """모멘텀이 받은 가격을 변곡점이 재사용하고, 내 촉매로 추가된 종목만 더 받는다."""
     import screener
-    uni = [{"ticker": f"T{k}", "code": f"T{k}", "name": f"T{k}", "market": "US"} for k in range(4)]
+    uni = [{"ticker": f"T{k}", "code": f"T{k}", "name": f"T{k}", "market": "US"} for k in range(5)]   # + EXTRA = 서로에게 비교 종목 5개
     base = {u["ticker"]: _px(np.linspace(100, 98, 8)) for u in uni}
     downloads = []
 
@@ -101,7 +101,7 @@ def test_run_shares_prices_and_downloads_only_extras(monkeypatch):
                                    "cat_neg": "-"}, today=dt.date(2026, 11, 30))
     assert downloads[0] == (tuple(u["ticker"] for u in uni), em.PRICE_PERIOD)      # 모멘텀: 기본 종목 5년치
     assert downloads[1] == (("EXTRA",), em.PRICE_PERIOD) and len(downloads) == 2   # 변곡점: 추가 종목만
-    assert set(em_res["ticker"]) == {"T0", "T1", "T2", "T3"} and "EXTRA" in set(ei_res["ticker"])
+    assert set(em_res["ticker"]) == {"T0", "T1", "T2", "T3", "T4"} and "EXTRA" in set(ei_res["ticker"])
     assert "EXTRA" in prices and not combo.empty
     c = combo.set_index("ticker")
     assert ei_res.set_index("ticker").loc["T3", "verdict"] == ei.BUY

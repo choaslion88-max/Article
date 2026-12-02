@@ -135,7 +135,7 @@ def test_user_example_A_beats_B_on_priced_in():
 
 def test_valuation_peer_pe_and_low_pe_anomaly():
     rows = []
-    for i, pe in enumerate([10, 12, 14, 16, 18]):
+    for i, pe in enumerate([10, 12, 14, 16, 18, 20]):
         rows.append({"ticker": f"P{i}", "market": "KOSPI", "industry": "Semis", "sector": "Tech", "price": pe * 10.0, "fy2_eps": 10.0})
     rows.append({"ticker": "LOW", "market": "KOSPI", "industry": "Semis", "sector": "Tech", "price": 20.0, "fy2_eps": 10.0})
     ei.apply_valuation(rows)
@@ -144,6 +144,122 @@ def test_valuation_peer_pe_and_low_pe_anomaly():
     assert low["upside"] == ei.UPSIDE_CAP                 # 경기 정점 의심 → +100% 상한
     mid = rows[2]
     assert abs(mid["upside"]) < 0.2 and not mid["pe_anomaly"]
+
+
+def _pe_rows(pes, market="US", industry="Semiconductors", sector="Technology", eps=10.0, prefix="P"):
+    return [{"ticker": f"{prefix}{i}", "market": market, "industry": industry, "sector": sector,
+             "price": pe * eps, "fy2_eps": eps} for i, pe in enumerate(pes)]
+
+
+def _fair_pe_by_hand(rows, r, same):
+    """r 을 뺀 나머지 중 same(다른 종목) 조건에 맞는 종목들의 PER 중앙값 — 구현과 다른 길로 계산해 견준다."""
+    others = [o["price"] / o["fy2_eps"] for o in rows if o is not r and same(o)]
+    others = [x for x in others if ei.PEER_PE_MIN <= x <= ei.PEER_PE_MAX]
+    return len(others), min(max(float(np.median(others)), ei.PE_MIN), ei.PE_MAX)
+
+
+def test_valuation_excludes_self_so_middle_stock_is_not_priced_at_zero():
+    """홀수 개 표본의 한가운데 종목: 자기 PER 이 중앙값이 되어 적정가치 = 현재가(상승 여력 0%)로 나오면 안 된다.
+    2026-12-02 실데이터의 TSM — 미장 반도체 17종목 중 PER 16.157 이 정확히 가운데, 나머지 16종목 중앙값은 16.42."""
+    others = [9.8, 11.2, 12.5, 13.1, 14.0, 14.9, 15.3, 15.90, 16.94, 17.8, 19.5, 22.0, 24.6, 28.3, 33.0, 41.5]
+    rows = _pe_rows(others)
+    eps = 378.32 / 16.157
+    tsm = {"ticker": "TSM", "market": "US", "industry": "Semiconductors", "sector": "Technology", "price": 378.32,
+           "fy2_eps": eps}
+    rows.insert(5, tsm)                                   # 목록에서의 위치는 상관없다
+    assert sorted(r["price"] / r["fy2_eps"] for r in rows)[8] == tsm["price"] / tsm["fy2_eps"]   # 17개 중 한가운데
+    ei.apply_valuation(rows)
+    assert tsm["fair_pe_basis"] == "업종 중앙값(자신 제외 16개)"
+    assert abs(tsm["fair_pe"] - 16.42) < 1e-9 and abs(tsm["fair_value"] - 384.48) < 0.01
+    assert abs(tsm["upside"] - (16.42 / 16.157 - 1)) < 1e-9 and tsm["upside"] > 0.016      # +1.6% — 0% 가 아니다
+    # 다른 조건이 모두 맞으면 '선반영 큼'이 아니라 후보
+    cand = {**tsm, "fy1_eps": eps * 0.8, "gap": 0.3, "investigated": True, "pt_촉매": 20, "pt_미래이익": 20,
+            "pt_선반영": 12, "score": 70}
+    assert ei.verdict(cand)[0] == ei.BUY
+    assert ei.verdict({**cand, "upside": 0.0})[0] == ei.PRICED                              # 고치기 전에는 이렇게 빠졌다
+    # 모든 종목이 '자신을 뺀 나머지 16종목'의 중앙값을 쓴다 — 어느 종목도 자기 PER 을 적정 PER 로 돌려받지 않는다
+    for r in rows:
+        n, pe = _fair_pe_by_hand(rows, r, lambda o: True)
+        assert n == 16 and abs(r["fair_pe"] - pe) < 1e-9
+        assert r["fair_pe"] != r["pe_fy2"] and r["upside"] != 0
+    # 같은 PER 이 여럿이면 하나만 뺀다: 14 가 셋 → 한 종목을 빼도 나머지의 가운데 두 값은 14, 14
+    tie = _pe_rows([10, 12, 14, 14, 14, 16, 18])
+    ei.apply_valuation(tie)
+    assert tie[3]["fair_pe"] == 14 and tie[3]["upside"] == 0 and tie[3]["fair_pe_basis"].endswith("자신 제외 6개)")
+    assert tie[0]["fair_pe"] == 14 and tie[6]["fair_pe"] == 14
+
+
+def test_valuation_min_peers_counts_others_and_falls_back_to_sector_then_market():
+    """표본 최소 개수(MIN_PEERS = 5)는 자기 자신을 뺀 비교 종목 수로 센다. 모자라면 섹터 → 시장 중앙값으로 넓힌다."""
+    assert ei.MIN_PEERS == 5
+    a = _pe_rows([10, 11, 12, 13, 14], industry="A", sector="S", prefix="A")       # 업종 5종목 → 서로에게 4개뿐
+    b = _pe_rows([20, 21, 22], industry="B", sector="S", prefix="B")               # 같은 섹터의 다른 업종
+    c = _pe_rows([30, 31], industry="C", sector="Z", prefix="C")                   # 업종도 섹터도 모자람 → 시장
+    d = _pe_rows([15, 16, 17, 18, 19, 25], industry="D", sector="Q", prefix="D")   # 업종 6종목 → 자신 빼고 5개
+    rows = a + b + c + d
+    ei.apply_valuation(rows)
+    for r in a + b:
+        assert r["fair_pe_basis"] == "섹터 중앙값(자신 제외 7개)"
+        assert abs(r["fair_pe"] - _fair_pe_by_hand(rows, r, lambda o: o["sector"] == "S")[1]) < 1e-9
+    assert a[2]["fair_pe"] == 14 and a[2]["pe_fy2"] == 12                          # 10,11,13,14,20,21,22 의 중앙값
+    for r in c:
+        assert r["fair_pe_basis"] == "시장 중앙값(자신 제외 15개)"
+        assert abs(r["fair_pe"] - _fair_pe_by_hand(rows, r, lambda o: True)[1]) < 1e-9
+    for r in d:
+        assert r["fair_pe_basis"] == "업종 중앙값(자신 제외 5개)"
+        assert abs(r["fair_pe"] - _fair_pe_by_hand(rows, r, lambda o: o["industry"] == "D")[1]) < 1e-9
+    # 업종·섹터 정보가 없으면 바로 시장 중앙값
+    blank = {"ticker": "N", "market": "US", "industry": None, "sector": float("nan"), "price": 120.0, "fy2_eps": 10.0}
+    ei.apply_valuation(rows + [blank])
+    assert blank["fair_pe_basis"] == "시장 중앙값(자신 제외 16개)"
+    # 시장 전체가 5종목뿐이면(서로에게 4개) 적정가치를 내지 않는다 — 6종목이 되면 낸다
+    kr = _pe_rows([8, 9, 10, 11, 12], market="KOSPI", industry="K", sector="KS", prefix="K")
+    ei.apply_valuation(kr)
+    assert all(r["fair_value"] is None and r["upside"] is None and r["fair_pe_basis"] is None for r in kr)
+    # PER 이 표본 범위(3~80배) 밖이라 표본에 안 들어간 종목은 뺄 자기 값이 없다 → 같은 5종목이 비교 종목 5개
+    cheap = {"ticker": "CHEAP", "market": "KOSPI", "industry": "K", "sector": "KS", "price": 20.0, "fy2_eps": 10.0}
+    ei.apply_valuation(kr + [cheap])
+    assert cheap["fair_pe_basis"] == "업종 중앙값(자신 제외 5개)" and cheap["fair_pe"] == 10 and cheap["pe_anomaly"]
+    assert all(r["fair_value"] is None for r in kr)                                # 나머지는 여전히 서로에게 4개
+    # 미장·국장은 섞지 않는다
+    ei.apply_valuation(rows + kr)
+    assert all(r["fair_value"] is None for r in kr) and c[0]["fair_pe_basis"] == "시장 중앙값(자신 제외 15개)"
+
+
+def test_run_scan_peers_lookup_excludes_the_looked_up_stock_itself():
+    """종목 검색으로 한 종목만 조회(run_scan(..., peers=이미 스캔한 결과)): 그 종목 + 비교용 행에서도 자신은 뺀다."""
+    idx = pd.bdate_range("2025-06-01", "2026-11-27")
+
+    def px(v):
+        c = np.full(len(idx), float(v))
+        return pd.DataFrame({"Open": c, "High": c, "Low": c, "Close": c, "Volume": 1e6}, index=idx)
+
+    def est(t, fy2):
+        return {"ticker": t, "fy0_eps": 1.0, "fy1_eps": 2.0, "fy2_eps": fy2, "ttm_eps": 1.2, "fy2_eps_90d": 3.0,
+                "fy1_eps_90d": 1.8, "fy1_analysts": 10, "fy2_analysts": 10, "industry": "X", "sector": "Y",
+                "fy_end_ts": dt.datetime(2025, 12, 31).timestamp()}
+    pes = [10, 12, 14, 18, 20, 22]                                                 # 이미 스캔한 6종목 (주가 100)
+    uni = [{"ticker": f"T{i}", "code": f"T{i}", "name": f"T{i}", "market": "US"} for i in range(len(pes))]
+    data = {u["ticker"]: est(u["ticker"], 100.0 / pe) for u, pe in zip(uni, pes)}
+    prices = {u["ticker"]: px(100) for u in uni}
+    kw = dict(log=lambda m: None, manual=[], today=dt.date(2026, 11, 30), top_n=3,
+              collect_fn=lambda r, **k: {"cat_points": 25.0, "cat_summary": "[신제품] test", "evidence": [],
+                                         "negatives": [], "cat_neg": "-"})
+    before, _ = ei.run_scan(uni, prices=prices, fetch_fn=lambda items, progress=None: data, **kw)
+    snapshot = before.copy()
+    # 새 종목의 PER 15 는 7개(자신 + 6) 중 한가운데 → 자신을 넣으면 적정 PER 15, 상승 여력 0%
+    new = {"ticker": "NEW", "code": "NEW", "name": "NEW", "market": "US"}
+    one, _ = ei.run_scan([new], prices={"NEW": px(150)}, peers=before,
+                         fetch_fn=lambda items, progress=None: {"NEW": est("NEW", 10.0)}, **kw)
+    assert list(one["ticker"]) == ["NEW"] and before.equals(snapshot)              # 비교용 행은 결과에 없고, 바뀌지도 않는다
+    r = one.iloc[0]
+    assert r["fair_pe_basis"] == "업종 중앙값(자신 제외 6개)" and abs(r["pe_fy2"] - 15) < 1e-9
+    assert abs(r["fair_pe"] - 16) < 1e-9 and abs(r["upside"] - (16 / 15 - 1)) < 1e-9   # (14 + 18) / 2 — 0% 가 아니다
+    assert abs(r["fair_value"] - 160) < 1e-9
+    # 비교할 종목이 모자라면(4개) 적정가치를 내지 않는다
+    few, _ = ei.run_scan([new], prices={"NEW": px(150)}, peers=before.iloc[:4],
+                         fetch_fn=lambda items, progress=None: {"NEW": est("NEW", 10.0)}, **kw)
+    assert pd.isna(few.iloc[0]["fair_value"]) and pd.isna(few.iloc[0]["upside"])
 
 
 def test_verdict_rules():

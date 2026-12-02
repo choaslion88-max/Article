@@ -35,6 +35,8 @@ UPSIDE_FULL = 0.40          # 적정가치 대비 상승 여력 40% 에서 만�
 REV_FULL = 0.15             # 90일 전망 상향 15% 에서 만점
 MISS, DERATE = 0.70, 0.80   # 하락 위험 시나리오: 이익이 전망의 70%, 멀티플 20% 할인
 PE_MIN, PE_MAX = 6.0, 40.0  # 적정 멀티플 범위 제한
+PEER_PE_MIN, PEER_PE_MAX = 3.0, 80.0   # 내년 PER 이 이 범위 안인 종목만 업종 중앙값 표본에 넣는다
+MIN_PEERS = 5               # 적정 PER(중앙값)을 내려면 자기 자신을 뺀 비교 종목이 5개 이상 — 모자라면 섹터 → 시장으로 넓힌다
 LOW_PE_RATIO, UPSIDE_CAP = 0.4, 1.0   # 자기 PER 이 업종의 40% 미만이면 '경기 정점·일회성 이익' 의심 → 여력 +100% 상한, 점수 절반
 BUY_MIN_UPSIDE = 0.0         # 🚀 변곡점 후보는 현재가가 적정가치보다 낮아야(상승 여력 > 0) 한다
 
@@ -298,35 +300,47 @@ def add_metrics(r: dict, today: dt.date | None = None):
 
 
 def apply_valuation(rows: list[dict]):
-    """업종(없으면 섹터·시장) 중앙값 '내년 EPS 기준 PER'을 적정 멀티플로 써서 적정가치·상승 여력·하락 위험 계산."""
-    def region(r):
-        return "US" if r.get("market") == "US" else "KR"
-    pes = []
-    for r in rows:
+    """업종(없으면 섹터·시장) 중앙값 '내년 EPS 기준 PER'을 적정 멀티플로 써서 적정가치·상승 여력·하락 위험 계산.
+
+    중앙값은 그 종목 자신을 뺀 나머지 종목으로 낸다. 자신이 들어 있으면 표본이 홀수 개이고 자기 PER 이 한가운데일 때
+    중앙값 = 자기 PER → 적정가치 = 현재가(상승 여력 0%)가 되어, 다른 조건이 다 맞는 종목이 '선반영 큼'으로 빠진다.
+    표본 최소 개수(MIN_PEERS)도 자신을 뺀 개수로 센다. rows 에 비교용 행(run_scan 의 peers)이 섞여 있어도 규칙은 같다."""
+    import earnmom as em
+
+    def own_pe(r):                                       # 그 종목의 내년 EPS 기준 PER (계산할 수 없으면 None)
         p, e2 = r.get("price"), r.get("fy2_eps")
-        if not _m(p) and not _m(e2) and e2 > 0 and not r.get("fx_mismatch"):
-            pe = p / e2
-            if 3 <= pe <= 80:
-                pes.append((region(r), r.get("industry"), r.get("sector"), pe))
-    pe_df = pd.DataFrame(pes, columns=["region", "industry", "sector", "pe"])
+        return None if _m(p) or _m(e2) or e2 <= 0 or r.get("fx_mismatch") else p / e2
+
+    def scopes(r):                                       # 좁은 범위부터: 업종 → 섹터 → 시장
+        reg = "US" if r.get("market") == "US" else "KR"
+        out = [(lab, (reg, col, r[col])) for col, lab in (("industry", "업종"), ("sector", "섹터"))
+               if r.get(col) and not _m(r.get(col))]
+        return out + [("시장", (reg,))]
+
+    groups: dict = {}                                    # 범위별 PER 목록 — 종목마다 다시 거르지 않게 한 번만 만들어 정렬
+    for r in rows:
+        pe = own_pe(r)
+        if pe is not None and PEER_PE_MIN <= pe <= PEER_PE_MAX:
+            for _, k in scopes(r):
+                groups.setdefault(k, []).append(pe)
+    for vals in groups.values():
+        vals.sort()
     for r in rows:
         r["fair_pe"] = r["fair_pe_basis"] = r["fair_value"] = r["upside"] = r["bear_value"] = r["downside"] = None
-        p, e2 = r.get("price"), r.get("fy2_eps")
-        if pe_df.empty or _m(p) or _m(e2) or e2 <= 0 or r.get("fx_mismatch"):
+        own = own_pe(r)
+        if own is None:
             continue
-        reg = pe_df[pe_df["region"] == region(r)]
+        mine = own if PEER_PE_MIN <= own <= PEER_PE_MAX else None    # 표본에 들어간 종목만 자기 값을 뺀다
         pe, basis = None, None
-        for col, lab in (("industry", "업종"), ("sector", "섹터")):
-            g = reg[reg[col] == r.get(col)] if r.get(col) else reg.iloc[0:0]
-            if len(g) >= 5:
-                pe, basis = float(g["pe"].median()), f"{lab} 중앙값({len(g)}개)"
+        for lab, k in scopes(r):
+            n, med = em.median_excluding(groups.get(k, ()), mine)
+            if n >= MIN_PEERS:
+                pe, basis = med, f"{lab} 중앙값(자신 제외 {n}개)"
                 break
-        if pe is None and len(reg) >= 5:
-            pe, basis = float(reg["pe"].median()), f"시장 중앙값({len(reg)}개)"
         if pe is None:
             continue
+        p, e2 = r["price"], r["fy2_eps"]
         pe = min(max(pe, PE_MIN), PE_MAX)
-        own = p / e2
         fair = e2 * pe
         bear = e2 * MISS * pe * DERATE
         anomaly = own < pe * LOW_PE_RATIO

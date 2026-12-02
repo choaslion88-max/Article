@@ -13,6 +13,7 @@
 """
 from __future__ import annotations
 
+import bisect
 import datetime as dt
 import json
 import os
@@ -371,11 +372,34 @@ def add_metrics(r: dict, today=None):
 VAL_SECTOR_MAX = 2.0          # 선행 PER 이 같은 시장·업종 중앙값의 2배 이상
 VAL_HIST_MAX = 1.5            # 선행 PER 이 과거 PER 중앙값의 1.5배 이상
 PE_CAP = 200                  # 이 이상은 이상치로 보고 비교에서 제외
-MIN_PEERS = 5                 # 업종 중앙값을 내려면 비교 종목 5개 이상
+MIN_PEERS = 5                 # 업종 중앙값을 내려면 자기 자신을 뺀 비교 종목이 5개 이상
 
 
 def _pe_ok(x):
     return not _missing(x) and 0 < x < PE_CAP
+
+
+def median_excluding(sorted_vals, own=None):
+    """오름차순으로 정렬된 값들에서 own 과 같은 값 하나(= 그 종목 자신)를 뺀 나머지의 (개수, 중앙값).
+    own 이 None 이거나 목록에 없으면(표본에 들어가지 않은 종목) 뺄 것이 없으므로 전체의 중앙값. 남는 게 없으면 (0, None).
+
+    업종 중앙값에 자기 자신이 들어 있으면, 표본이 홀수 개이고 자기 값이 한가운데일 때 '중앙값 = 자기 값'이 되어
+    업종과 비교하는 의미가 없어진다 (적정가치 = 현재가, 업종 대비 1.00배). 종목마다 표본을 다시 거르지 않도록
+    그룹별로 한 번 정렬해 둔 목록에서 자기 자리만 건너뛰어 읽는다 (이진 탐색 한 번)."""
+    n = len(sorted_vals)
+    skip = None
+    if own is not None and n:
+        j = bisect.bisect_left(sorted_vals, own)
+        if j < n and sorted_vals[j] == own:              # 같은 값이 여럿이면 어느 것을 빼도 나머지는 같다
+            skip = j
+    m = n if skip is None else n - 1
+    if m <= 0:
+        return 0, None
+
+    def at(k):                                           # 자기 자리를 건너뛴 k번째 값
+        return sorted_vals[k if skip is None or k < skip else k + 1]
+    mid = m // 2
+    return m, float(at(mid) if m % 2 else (at(mid - 1) + at(mid)) / 2)
 
 
 def valuation(r: dict, today=None):
@@ -425,17 +449,21 @@ def hist_pe_from_prices(eps_hist, close: pd.Series | None):
 
 
 def sector_pe(rows: list[dict]):
-    """같은 시장(국장/미장)·같은 업종의 선행 PER 중앙값과 그 대비 배수. 그리고 밸류 부담 플래그."""
+    """같은 시장(국장/미장)·같은 업종의 선행 PER 중앙값과 그 대비 배수. 그리고 밸류 부담 플래그.
+    중앙값은 그 종목 자신을 뺀 나머지 종목으로 낸다 (비교 종목 MIN_PEERS 개 이상일 때만)."""
+    def key(r):
+        sec = r.get("sector")
+        return ("US" if r.get("market") == "US" else "KR", sec) if sec and isinstance(sec, str) else None
     groups: dict = {}
     for r in rows:
-        sec = r.get("sector")
-        if not sec or not isinstance(sec, str) or not _pe_ok(r.get("pe_fwd")):
-            continue
-        groups.setdefault(("US" if r.get("market") == "US" else "KR", sec), []).append(r["pe_fwd"])
+        if key(r) and _pe_ok(r.get("pe_fwd")):
+            groups.setdefault(key(r), []).append(r["pe_fwd"])
+    for vals in groups.values():
+        vals.sort()
     for r in rows:
-        key = ("US" if r.get("market") == "US" else "KR", r.get("sector"))
-        vals = groups.get(key, [])
-        med = float(np.median(vals)) if len(vals) >= MIN_PEERS else None
+        own = r.get("pe_fwd") if _pe_ok(r.get("pe_fwd")) else None      # 표본에 들어간 종목만 자기 값을 뺀다
+        n, med = median_excluding(groups.get(key(r), ()), own)
+        med = med if n >= MIN_PEERS else None
         r["pe_sector"] = med
         r["pe_vs_sector"] = r["pe_fwd"] / med if med and _pe_ok(r.get("pe_fwd")) else None
         flags = []

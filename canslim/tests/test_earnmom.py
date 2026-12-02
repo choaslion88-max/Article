@@ -320,10 +320,59 @@ def test_valuation_ntm_hist_and_sector():
     peers = [{"market": "US", "sector": "Energy", "pe_fwd": x} for x in (8, 10, 12, 14, 16)]
     hot = {"market": "US", "sector": "Energy", "pe_fwd": 30.0, "pe_vs_hist": 1.0}
     em.sector_pe(peers + [hot])
-    assert hot["pe_sector"] == 13 and abs(hot["pe_vs_sector"] - 30 / 13) < 1e-9 and "업종의 2.3배" in hot["val_flag"]
+    # 업종 중앙값은 자기 자신(30)을 뺀 나머지 5종목으로 낸다 → 12 (자신을 넣으면 13)
+    assert hot["pe_sector"] == 12 and abs(hot["pe_vs_sector"] - 30 / 12) < 1e-9 and "업종의 2.5배" in hot["val_flag"]
     lone = {"market": "KR", "sector": "Energy", "pe_fwd": 30.0}
     em.sector_pe([lone])
     assert lone["pe_sector"] is None and lone["val_flag"] == ""            # 비교 종목 5개 미만
+
+
+def test_sector_pe_excludes_self_and_counts_only_other_stocks():
+    """업종 선행 PER 중앙값은 그 종목 자신을 뺀 나머지로 내고, 비교 종목 수(MIN_PEERS)도 자신을 빼고 센다."""
+    assert em.MIN_PEERS == 5
+
+    def rows(pes, market="US", sector="Tech"):
+        return [{"ticker": f"S{i}", "market": market, "sector": sector, "pe_fwd": float(x)} for i, x in enumerate(pes)]
+    # 홀수 개(7종목)의 한가운데 종목: 자신을 넣으면 중앙값 = 자기 PER → '업종 대비 1.00배'로 나온다
+    odd = rows([10, 12, 14, 20, 24, 30, 40])
+    em.sector_pe(odd)
+    mid = odd[3]
+    assert mid["pe_sector"] == 19 and abs(mid["pe_vs_sector"] - 20 / 19) < 1e-9 and mid["pe_vs_sector"] != 1.0
+    for r in odd:                                                          # 모든 종목: 나머지 6종목의 중앙값
+        assert r["pe_sector"] == float(np.median([o["pe_fwd"] for o in odd if o is not r]))
+    assert odd[6]["pe_sector"] == 17 and "업종의 2.4배" in odd[6]["val_flag"]  # 40 ÷ 17 (자신을 넣으면 40 ÷ 20 = 2.0배)
+    # 업종에 5종목뿐이면 서로에게 비교 종목이 4개 → 중앙값을 내지 않는다. 6종목이면 낸다
+    five = rows([10, 12, 14, 16, 60])
+    em.sector_pe(five)
+    assert all(r["pe_sector"] is None and r["pe_vs_sector"] is None and r["val_flag"] == "" for r in five)
+    six = rows([10, 12, 14, 16, 18, 60])
+    em.sector_pe(six)
+    assert six[5]["pe_sector"] == 14 and "업종의 4.3배" in six[5]["val_flag"] and six[0]["pe_sector"] == 16
+    # 선행 PER 이 없거나 이상치(200배↑)라 표본에 안 들어간 종목은 뺄 자기 값이 없다 → 같은 5종목이 비교 종목 5개
+    nope = {"ticker": "N", "market": "US", "sector": "Tech", "pe_fwd": None}
+    wild = {"ticker": "W", "market": "US", "sector": "Tech", "pe_fwd": 500.0}
+    em.sector_pe(five + [nope, wild])
+    assert nope["pe_sector"] == 14 and wild["pe_sector"] == 14 and nope["pe_vs_sector"] is None
+    assert wild["pe_vs_sector"] is None and all(r["pe_sector"] is None for r in five)
+    # 시장(국장/미장)·업종이 다르면 섞지 않는다
+    mixed = rows([10, 12, 14, 16, 18, 20]) + rows([30, 32, 34], market="KOSPI") + rows([50, 52], sector="Energy")
+    em.sector_pe(mixed)
+    assert [r["pe_sector"] for r in mixed[:6]] == [16, 16, 16, 14, 14, 14]
+    assert all(r["pe_sector"] is None for r in mixed[6:])
+
+
+def test_median_excluding_matches_plain_median_of_the_others():
+    rng = np.random.default_rng(7)
+    assert em.median_excluding([], 1.0) == (0, None) and em.median_excluding([3.0], 3.0) == (0, None)
+    assert em.median_excluding([3.0], None) == (1, 3.0) and em.median_excluding([1.0, 3.0], 1.0) == (1, 3.0)
+    assert em.median_excluding([1.0, 2.0, 4.0], 9.0) == (3, 2.0)           # 목록에 없는 값은 뺄 것이 없다
+    for _ in range(300):
+        n = int(rng.integers(1, 40))
+        vals = sorted(float(v) for v in rng.integers(5, 30, n))            # 같은 값이 여럿 섞이게
+        assert em.median_excluding(vals, None) == (n, float(np.median(vals)))
+        for i in range(n):
+            rest = vals[:i] + vals[i + 1:]
+            assert em.median_excluding(vals, vals[i]) == ((n - 1, float(np.median(rest))) if rest else (0, None))
 
 
 # ---------------- ① 등급 ----------------
