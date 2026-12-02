@@ -2,7 +2,7 @@
 
 XML 로 등록하는 이유: schtasks 명령 옵션만으로는 '놓친 실행은 켜진 뒤 바로 실행(StartWhenAvailable)',
 '배터리여도 실행' 같은 설정을 줄 수 없다. 조회도 XML 로 해서 Windows 언어 설정과 관계없이 읽는다.
-작업 이름: \\StockScreener\\{CANSLIM|EarningsMomentum|EarningsInflection}_AutoScan  (현재 사용자 권한)
+작업 이름: \\StockScreener\\{CANSLIM|Earnings}_AutoScan  (현재 사용자 권한)
 """
 from __future__ import annotations
 
@@ -15,8 +15,8 @@ import tempfile
 from xml.sax.saxutils import escape
 
 FOLDER = "StockScreener"
-TASKS = {"canslim": "CANSLIM", "earnmom": "EarningsMomentum", "inflection": "EarningsInflection",
-         "_selftest": "_SelfTest"}
+TASKS = {"canslim": "CANSLIM", "earnings": "Earnings", "_selftest": "_SelfTest"}
+LEGACY = ("EarningsMomentum", "EarningsInflection")     # 통합 전 두 프로그램의 작업 이름
 WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday")
 WEEKEND = ("Saturday", "Sunday")
 
@@ -149,6 +149,19 @@ def query(app: str):
     if code != 0 or "<Task" not in out:
         return None
     return parse_xml(out)
+
+
+def unregister_legacy():
+    """통합 전(실적 모멘텀·실적 변곡점 따로)의 자동 스캔 작업이 남아 있으면 지운다. 반환: 지운 작업 이름 목록."""
+    gone = []
+    for name in LEGACY:
+        tn = f"\\{FOLDER}\\{name}_AutoScan"
+        code, out = _run(["/Query", "/TN", tn, "/XML"])
+        if code == 0 and "<Task" in out:
+            code, _ = _run(["/Delete", "/TN", tn, "/F"])
+            if code == 0:
+                gone.append(name)
+    return gone
 
 
 def run_now(app: str):

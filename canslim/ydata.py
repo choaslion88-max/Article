@@ -1,11 +1,13 @@
-"""Yahoo 종목 데이터 — 부분별로 저장해 두고 재사용한다 (datacache).
+"""Yahoo 종목 데이터 — 요청을 묶고, 저장해 두고 재사용한다 (datacache).
 
-yfinance 는 속성마다 따로 요청한다:
-  전망치 묶음(eps_trend·eps_revisions·earnings_estimate·revenue_estimate) = 요청 1번 → 6시간 재사용
-  기업 정보(info)                                                  = 요청 1번 → 최대 3일, 새 분기 실적이 나올 때가 되면 12시간
-  실적 발표 이력(earnings_history)                                   = 요청 1번 → 새 분기 실적이 나올 때까지
-  분기·연간 손익계산서                                                = 요청 각 1번 → 새 분기·연도 실적이 나올 때까지
-yf.Ticker 는 실제로 받아야 할 때만 만든다. 비어 있는 응답(요청 제한 등)은 저장하지 않는다.
+묶음 요청(bundle): 전망치(earningsTrend) · 실적 발표 이력(earningsHistory) · 기업 정보(financialData 등)를
+  quoteSummary 요청 **한 번**으로 받는다. 예전에는 yfinance 속성마다 따로 받아 종목당 HTTP 요청이 5번쯤 나갔다
+  (전망치 1 + 실적 이력 1 + 기업 정보 3). 요청이 줄어 스캔이 빨라지고 Yahoo 요청 제한(429)에 덜 걸린다.
+  - 묶음은 6시간 저장(전망치가 매일 바뀜). 기업 정보만 쓰는 CAN SLIM 용으로 기업 정보는 따로 최대 3일 저장.
+  - HTTP 404(없는 종목)·전망치 모듈이 없는 응답(ETF, 티커 변경 등)은 '없음'으로 저장하고 요청 제한으로 보지 않는다.
+  - yfinance 내부 구조가 달라 묶음 요청을 쓸 수 없으면 예전 방식(속성별 요청)으로 돌아간다.
+손익계산서는 분기·연간 EPS·순이익만 요청 1번으로 받아(예전 2번) 새 분기·연도 실적이 나올 때까지 저장.
+비어 있거나 실패한 응답(요청 제한 등)은 저장하지 않는다.
 """
 from __future__ import annotations
 
@@ -181,12 +183,9 @@ def _ts_date(x):
         return None
 
 
-def info(ticker: str, lz: Lazy | None = None):
+def _info_legacy(ticker: str, lz: Lazy | None = None):
     lz = lz or Lazy(ticker)
-
-    def ttl(v):
-        return min(INFO_MAX, dc.due_ttl(_ts_date(v.get("mostRecentQuarter"))))
-    return dc.memo("yahoo_info", ticker, lambda: _call(lambda: lz.tk.info or {}), ttl,
+    return dc.memo("yahoo_info", ticker, lambda: _call(lambda: lz.tk.info or {}), _info_ttl,
                    keep=lambda v: isinstance(v, dict) and len(v) > 2)
 
 
@@ -216,16 +215,289 @@ def history(ticker: str, lz: Lazy | None = None):
     return dc.memo("yahoo_hist", ticker, f, lambda v: dc.due_ttl(_last_index_date(v)), keep=lambda v: not _empty(v))
 
 
+class Unsupported(Exception):
+    """yfinance 내부 구조가 달라 묶음 요청을 쓸 수 없음 → 예전 방식으로."""
+
+
+def _status(e):
+    return getattr(getattr(e, "response", None), "status_code", None)
+
+
+# ----------------------------------------------------------------------
+# 손익계산서 — 분기·연간 EPS·순이익만 요청 한 번으로 (예전: 손익계산서 전체를 분기·연간 따로 2번)
+# ----------------------------------------------------------------------
+TS_URL = "https://query2.finance.yahoo.com/ws/fundamentals-timeseries/v1/finance/timeseries"
+STMT_KEYS = {"DilutedEPS": "Diluted EPS", "BasicEPS": "Basic EPS",
+             "NetIncomeCommonStockholders": "Net Income Common Stockholders", "NetIncome": "Net Income"}
+STMT_EMPTY_TTL = dc.DAY        # 손익계산서가 없는 종목(ETF·티커 변경)은 하루 동안 다시 묻지 않음
+
+
+_supported = None              # 묶음 요청을 쓸 수 있는 yfinance 인지 (None = 아직 모름). 안 되면 다시 시도하지 않는다
+
+
+def _data_layer(lz):
+    """yfinance 의 요청 계층(쿠키·인증 처리 포함). 구조가 달라 못 쓰면 Unsupported."""
+    global _supported
+    if _supported is False:
+        raise Unsupported()
+    tk = lz.tk
+    data = getattr(getattr(tk, "_analysis", None), "_data", None) or getattr(tk, "_data", None)
+    if data is None or not hasattr(data, "get_raw_json"):
+        _supported = False
+        raise Unsupported()
+    _supported = True
+    return data
+
+
+def parse_statements(result):
+    """fundamentals-timeseries result → {'q': 분기 표, 'a': 연간 표} (index = 항목 이름, columns = 기간 말 날짜).
+    yfinance 의 quarterly_income_stmt / income_stmt 에서 같은 항목만 뽑은 것과 같은 모양."""
+    rows = {"q": {}, "a": {}}
+    for x in result or []:
+        for name, vals in x.items():
+            if name in ("meta", "timestamp") or not isinstance(vals, list):
+                continue
+            side, key = ("q", name[len("quarterly"):]) if name.startswith("quarterly") else \
+                ("a", name[len("annual"):]) if name.startswith("annual") else (None, None)
+            if side is None or key not in STMT_KEYS:
+                continue
+            ser = {}
+            for v in vals:
+                rv = (v or {}).get("reportedValue")
+                raw = rv.get("raw") if isinstance(rv, dict) else None
+                if v and v.get("asOfDate") and raw is not None:
+                    ser[pd.Timestamp(v["asOfDate"])] = raw
+            if ser:
+                rows[side][STMT_KEYS[key]] = ser
+    out = {}
+    for side, d in rows.items():
+        df = pd.DataFrame(d).T if d else pd.DataFrame()
+        if not df.empty:
+            df = df[sorted(df.columns, reverse=True)]             # yfinance 처럼 최신 기간이 왼쪽
+        out[side] = df
+    return out
+
+
+def _stmt_request(lz: Lazy):
+    data = _data_layer(lz)
+    types = ",".join([f"quarterly{k}" for k in STMT_KEYS] + [f"annual{k}" for k in STMT_KEYS])
+    end = int(time.time()) + dc.DAY
+    url = f"{TS_URL}/{lz.ticker}?symbol={lz.ticker}&type={types}&period1=1483142400&period2={end}"
+    try:
+        js = data.get_raw_json(url)
+    except Exception as e:  # noqa: BLE001
+        if _status(e) == 404:
+            return {"q": pd.DataFrame(), "a": pd.DataFrame()}
+        raise
+    res = (js or {}).get("timeseries", {}).get("result") if isinstance(js, dict) else None
+    if res is None:
+        raise RuntimeError("Yahoo 응답 없음 (요청 제한·일시 차단 가능성)")
+    return parse_statements(res)
+
+
+def _stmt_ttl(v):
+    q, a = v.get("q"), v.get("a")
+    if _empty(q) and _empty(a):
+        return STMT_EMPTY_TTL
+    ts = []
+    if not _empty(q):
+        ts.append(dc.due_ttl(_last_col_date(q)))
+    if not _empty(a):
+        ts.append(dc.due_ttl(_last_col_date(a), period_days=365))
+    return min(ts)
+
+
+def statements(ticker: str, lz: Lazy | None = None):
+    """{'q': 분기, 'a': 연간} EPS·순이익 표 — 요청 1번, 새 분기·연도 실적이 나올 때까지 저장."""
+    lz = lz or Lazy(ticker)
+    return dc.memo("yahoo_stmt", ticker, lambda: _call(lambda: _stmt_request(lz)), _stmt_ttl,
+                   keep=lambda v: isinstance(v, dict) and "q" in v)
+
+
 def q_income(ticker: str, lz: Lazy | None = None):
     lz = lz or Lazy(ticker)
-    return dc.memo("yahoo_qstmt", ticker, lambda: _call(lambda: lz.tk.quarterly_income_stmt),
-                   lambda v: dc.due_ttl(_last_col_date(v)), keep=lambda v: not _empty(v))
+    try:
+        return statements(ticker, lz)["q"]
+    except Unsupported:
+        return dc.memo("yahoo_qstmt", ticker, lambda: _call(lambda: lz.tk.quarterly_income_stmt),
+                       lambda v: dc.due_ttl(_last_col_date(v)), keep=lambda v: not _empty(v))
 
 
 def a_income(ticker: str, lz: Lazy | None = None):
     lz = lz or Lazy(ticker)
-    return dc.memo("yahoo_astmt", ticker, lambda: _call(lambda: lz.tk.income_stmt),
-                   lambda v: dc.due_ttl(_last_col_date(v), period_days=365), keep=lambda v: not _empty(v))
+    try:
+        return statements(ticker, lz)["a"]
+    except Unsupported:
+        return dc.memo("yahoo_astmt", ticker, lambda: _call(lambda: lz.tk.income_stmt),
+                       lambda v: dc.due_ttl(_last_col_date(v), period_days=365), keep=lambda v: not _empty(v))
+
+
+# ======================================================================
+# 묶음 요청 — 전망치·실적 이력·기업 정보를 quoteSummary 한 번으로
+# ======================================================================
+QS_URL = "https://query2.finance.yahoo.com/v10/finance/quoteSummary"
+BUNDLE_MODULES = ("earningsTrend", "earningsHistory", "financialData", "defaultKeyStatistics", "summaryDetail",
+                  "assetProfile", "quoteType")
+INFO_MODULES = ("summaryDetail", "defaultKeyStatistics", "financialData", "assetProfile", "quoteType")
+BUNDLE_VER = 1
+
+
+def _periodic_df(trend_items, key):
+    """earningsTrend 의 기간별 항목 → 표 (index=period). yfinance 의 eps_trend 등과 같은 모양."""
+    rows, currency = [], None
+    for it in (trend_items or [])[:4]:
+        row = {"period": it.get("period")}
+        for k, v in (it.get(key) or {}).items():
+            if isinstance(v, dict):
+                if "raw" in v:
+                    row[k] = v["raw"]
+            elif k.endswith("Currency") and v and currency is None:
+                currency = v
+        rows.append(row)
+    if not rows:
+        return pd.DataFrame()
+    df = pd.DataFrame(rows).set_index("period")
+    if currency is not None and len(df.columns):
+        df["currency"] = currency
+    return df
+
+
+def _history_df(items):
+    rows = []
+    for it in items or []:
+        q = it.get("quarter")
+        row = {"quarter": q.get("fmt") if isinstance(q, dict) else None}
+        for k, v in it.items():
+            if k != "quarter" and isinstance(v, dict) and "raw" in v:
+                row[k] = v["raw"]
+        if row["quarter"]:
+            rows.append(row)
+    if not rows:
+        return pd.DataFrame()
+    df = pd.DataFrame(rows)
+    df["quarter"] = pd.to_datetime(df["quarter"], errors="coerce")
+    return df.dropna(subset=["quarter"]).set_index("quarter")
+
+
+def _flatten_info(result):
+    out = {}
+    for mod in INFO_MODULES:
+        for k, v in (result.get(mod) or {}).items():
+            if isinstance(v, dict):
+                v = v.get("raw") if "raw" in v else None
+            if v is None or isinstance(v, (list, dict)):
+                continue
+            out[k] = v
+    return out
+
+
+def parse_bundle(result):
+    """quoteSummary result[0] → {tv, info, hist}. result 가 {} 이면 Yahoo 에 없는 종목."""
+    mod = result.get("earningsTrend")
+    items = (mod or {}).get("trend") or []
+    tv = {"tr": _periodic_df(items, "epsTrend"), "rv": _periodic_df(items, "epsRevisions"),
+          "ee": _periodic_df(items, "earningsEstimate"), "re": _periodic_df(items, "revenueEstimate"),
+          "ends": {it.get("period"): str(it.get("endDate"))[:10] for it in items if it.get("endDate")},
+          "fetched": True}
+    return {"ver": BUNDLE_VER, "tv": tv, "info": _flatten_info(result),
+            "hist": _history_df((result.get("earningsHistory") or {}).get("history")),
+            "missing": not result}
+
+
+def _bundle_request(lz: Lazy, modules=BUNDLE_MODULES):
+    """요청 1번. 반환 quoteSummary result[0] (없는 종목이면 {}). 요청 실패는 예외."""
+    data = _data_layer(lz)
+    params = {"modules": ",".join(modules), "corsDomain": "finance.yahoo.com", "formatted": "false",
+              "symbol": lz.ticker}
+    for attempt in (0, 1):
+        try:
+            js = data.get_raw_json(f"{QS_URL}/{lz.ticker}", params=params)
+            break
+        except Exception as e:  # noqa: BLE001
+            st = _status(e)
+            if st == 404:                              # Quote not found — 요청 제한이 아니라 없는 종목
+                return {}
+            if st == 401 and attempt == 0:             # 인증값(crumb)이 아직 없을 때 첫 요청이 한 번 실패할 수 있음
+                time.sleep(1.0)
+                continue
+            raise
+    res = (js or {}).get("quoteSummary", {}).get("result") if isinstance(js, dict) else None
+    if not res or not isinstance(res[0], dict):
+        raise RuntimeError("Yahoo 응답 없음 (요청 제한·일시 차단 가능성)")
+    return res[0]
+
+
+def _fetch_bundle(lz: Lazy):
+    r = _call(lambda: _bundle_request(lz))
+    # 애널리스트가 여럿인데 전망치 모듈만 빠져 온 응답은 한 번 더 받아 본다 (그래도 없으면 그대로 인정)
+    try:
+        n = float((r.get("financialData") or {}).get("numberOfAnalystOpinions") or 0)
+    except (TypeError, ValueError):
+        n = 0
+    if r and "earningsTrend" not in r and n >= 3:
+        try:
+            r2 = _call(lambda: _bundle_request(lz))
+            if "earningsTrend" in r2:
+                r = r2
+        except Exception:  # noqa: BLE001
+            pass
+    return parse_bundle(r)
+
+
+def _info_ttl(v):
+    return min(INFO_MAX, dc.due_ttl(_ts_date(v.get("mostRecentQuarter"))))
+
+
+def bundle(ticker: str, lz: Lazy | None = None):
+    """{tv, info, hist} — 요청 한 번, 6시간 저장. 기업 정보는 CAN SLIM 용으로 따로도 저장(최대 3일)."""
+    lz = lz or Lazy(ticker)
+    fetched = []
+
+    def fetch():
+        b = _fetch_bundle(lz)
+        fetched.append(b)
+        return b
+    b = dc.memo("yahoo_bundle", ticker, fetch, dc.ESTIMATE_TTL,
+                keep=lambda v: isinstance(v, dict) and v.get("ver") == BUNDLE_VER)
+    if fetched and len(b["info"]) > 2:
+        dc.save("yahoo_info", ticker, b["info"], time.time() + _info_ttl(b["info"]))
+    return b
+
+
+def info(ticker: str, lz: Lazy | None = None):
+    """기업 정보 (최대 3일 저장). 새로 받아야 하면 묶음 요청 1번으로 받는다(전망치·실적 이력도 함께 저장됨)."""
+    lz = lz or Lazy(ticker)
+
+    def fetch():
+        try:
+            return bundle(ticker, lz)["info"]
+        except Unsupported:
+            return _call(lambda: lz.tk.info or {})
+    return dc.memo("yahoo_info", ticker, fetch, _info_ttl, keep=lambda v: isinstance(v, dict) and len(v) > 2)
+
+
+def estimates(ticker: str, retries: int = 4):
+    """반환 (Lazy, 전망치 묶음, 기업 정보, 실적 발표 이력) — 묶음 요청 1번.
+    요청 실패(요청 제한·인증 오류·빈 응답)는 쉬었다가 다시 받고, 끝까지 안 되면 RuntimeError('요청 제한' 포함).
+    없는 종목(404)이나 전망치가 없는 종목은 실패가 아니라 '전망치 없음'으로 돌려준다."""
+    last = None
+    for k in range(retries):
+        lz = Lazy(ticker)
+        try:
+            b = bundle(ticker, lz)
+        except Unsupported:
+            return _estimates_legacy(ticker, retries)
+        except Exception as e:  # noqa: BLE001
+            last = e
+            time.sleep(1 + 2 * k)
+            continue
+        return lz, b["tv"], b["info"], (b["hist"] if not _empty(b["hist"]) else None)
+    msg = str(last)[:120] if last else "데이터 없음"
+    if last is not None and is_rate_limit(last) and "요청 제한" not in msg:
+        msg = "Yahoo 요청 제한(Too Many Requests) — " + msg
+    elif "요청 제한" not in msg:
+        msg = "Yahoo 조회 실패 — " + msg
+    raise RuntimeError(msg)
 
 
 # ======================================================================
@@ -236,8 +508,8 @@ def _trend_empty(tv):
     return tr is None or not isinstance(tr, pd.DataFrame) or tr.empty or "current" not in tr.columns
 
 
-def estimates(ticker: str, retries: int = 4):
-    """반환 (Lazy, 전망치 묶음, 기업 정보, 실적 발표 이력).
+def _estimates_legacy(ticker: str, retries: int = 4):
+    """(예전 방식: 속성별 요청) 반환 (Lazy, 전망치 묶음, 기업 정보, 실적 발표 이력).
     전망치가 비었을 때 '정말 없는 종목'과 '요청 실패'를 Yahoo 응답 원자료로 구분한다:
       - 응답은 왔는데 값이 비어 있음 → 정말 전망치가 없는 종목 ('없음'을 6시간 저장)
       - 응답 자체가 비어 있음({}), 또는 전망치·기업 정보가 모두 빔 → 요청 제한 → 쉬었다가 다시 받음
@@ -249,7 +521,7 @@ def estimates(ticker: str, retries: int = 4):
         lz = Lazy(ticker)
         try:
             tv = trend(ticker, lz)
-            inf = info(ticker, lz) or {}
+            inf = _info_legacy(ticker, lz) or {}
         except Exception as e:  # noqa: BLE001
             last = e
             time.sleep(1 + 2 * k)

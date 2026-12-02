@@ -306,3 +306,25 @@ def test_inflection_failed_fetch_is_not_no_estimates(monkeypatch):
     v, why = ei.verdict(r)
     assert v == ei.FAILED and "다시 스캔" in why
     assert ei.verdict({"ticker": "X", "market": "KOSPI"})[0] == ei.NODATA   # 오류 없이 정말 없는 경우만 '전망치 없음'
+
+
+# ---------------- 스캔 한 번 동안의 메모리 저장 ----------------
+def test_session_memory_reuse_even_when_disk_cache_off(monkeypatch):
+    monkeypatch.setattr(dc, "ENABLED", False)
+    calls = []
+    fetch = lambda: calls.append(1) or {"v": len(calls)}  # noqa: E731
+    dc.memo("s", "a", fetch, 100)
+    dc.memo("s", "a", fetch, 100)
+    assert len(calls) == 2                                             # 저장 재사용을 끄면 매번 새로 받음
+    with dc.session():
+        assert dc.memo("s", "a", fetch, 100) == {"v": 3}
+        assert dc.memo("s", "a", fetch, 100) == {"v": 3} and len(calls) == 3   # 같은 스캔 안에서는 한 번만
+        dc.memo("s", "b", lambda: {}, 100, keep=lambda v: bool(v))
+        n = len(calls)
+        dc.memo("s", "b", fetch, 100, keep=lambda v: bool(v))
+        assert len(calls) == n + 1                                     # 빈 응답은 메모리에도 남기지 않음
+        dc.forget("s", "a")
+        dc.memo("s", "a", fetch, 100)
+        assert len(calls) == n + 2
+    dc.memo("s", "a", fetch, 100)
+    assert len(calls) == n + 3                                         # 블록이 끝나면 메모리 저장도 끝

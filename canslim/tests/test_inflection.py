@@ -295,3 +295,19 @@ def test_attach_timing_and_action(monkeypatch, tmp_path):
     row = p[p["list"] == "🚀🟢 변곡점+매수 구간"].iloc[0]
     assert abs(row["stop"] - r["t_stop"]) < 1e-9 and row["target1"] == 130.0
     assert set(p["list"]) >= {ei.BUY, "🚀🟢 변곡점+매수 구간"}
+
+
+def test_fy_fraction_uses_estimate_fiscal_year_end():
+    today = dt.date(2026, 12, 2)
+    # 9월 결산이 끝났는데 아직 발표 전: '올해' 전망이 끝난 회계연도(2026-09-30)를 가리킴 → 경과 100% → 향후 4분기 = 내년 전망
+    r = ei.add_metrics({"ticker": "TDG", "market": "US", "fy1_end": "2026-09-30", "fy1_eps": 30.0, "fy2_eps": 40.0,
+                        "ttm_eps": 28.0, "fy_end_ts": dt.datetime(2026, 9, 30).timestamp()}, today)
+    assert r["ntm_eps"] == 40.0 and r["fy_end_month"] == 9
+    # 결산일 정보가 없으면 예전 방식(직전 결산일부터 경과 비율)
+    old = ei.add_metrics({"ticker": "X", "market": "US", "fy1_eps": 30.0, "fy2_eps": 40.0, "ttm_eps": 28.0,
+                          "fy_end_ts": dt.datetime(2026, 9, 30).timestamp()}, today)
+    assert 31.0 < old["ntm_eps"] < 32.5
+    # 12월 결산, 한 달 남음 → 내년 전망 비중 약 92%
+    dec = ei.add_metrics({"ticker": "Y", "market": "US", "fy1_end": "2026-12-31", "fy1_eps": 10.0, "fy2_eps": 20.0,
+                          "ttm_eps": 9.0}, today)
+    assert abs(dec["ntm_eps"] - (10 * (29 / 365.25) + 20 * (1 - 29 / 365.25))) < 1e-9 and dec["fy_end_month"] == 12

@@ -1,28 +1,24 @@
-"""미래 실적 변곡점 스크리너 (실적 변곡점 + 촉매 투자) — Tkinter GUI."""
+"""실적 변곡점 탭 (미래 이익 변곡점 + 촉매) — 통합 창(es_app)에 들어가는 Tkinter 패널."""
 from __future__ import annotations
 
 import datetime as dt
 import os
-import queue
 import sys
 import threading
 import traceback
 import webbrowser
 import tkinter as tk
 import tkinter.font as tkfont
-from tkinter import ttk, messagebox, filedialog
+from tkinter import ttk, messagebox
 
 import pandas as pd
 
 import catalyst as cat
-import autoscan
-import datacache
-import health
 import inflection as ei
 import screener
+import uitable
 import universe
 
-APP_TITLE = "미래 실적 변곡점 스크리너 (실적 변곡점 + 촉매 투자 · 국장 · 미장)"
 IS_WIN = sys.platform.startswith("win")
 FONT = ("Malgun Gothic", 10) if IS_WIN else ("TkDefaultFont", 10)
 
@@ -145,77 +141,41 @@ def enrich(df: pd.DataFrame):
     return df
 
 
-class App(tk.Tk):
-    def __init__(self):
-        super().__init__()
+class InflectionPanel(ttk.Frame):
+    """실적 변곡점 탭 — 통합 창(es_app) 안에 들어간다.
+    host(통합 창)가 스캔·진행 표시·로그·가격(prices)·지수(bench)·작업 큐(q)를 맡는다."""
+
+    def __init__(self, parent, host):
+        super().__init__(parent)
+        self.host = host
         self.cfg = ei.load_settings()
-        self.title(APP_TITLE)
-        self.geometry("1440x880")
-        self.option_add("*Font", FONT)
-        style = ttk.Style(self)
-        try:
-            style.theme_use("vista" if IS_WIN else "clam")
-        except tk.TclError:
-            pass
-        style.configure("Treeview", rowheight=24)
-        self.q: queue.Queue = queue.Queue()
         self.res = pd.DataFrame()
-        self.prices: dict = {}
-        self.bench: dict = {}
         self.rowdata: dict = {}
-        self.busy = False
         self._build()
         self._refresh_my()
-        self.protocol("WM_DELETE_WINDOW", self._on_close)
-        self.after(100, self._poll)
-        self.after(600, lambda: autoscan.startup_notice("inflection", self.log, self))
+
+    prices = property(lambda self: self.host.prices)
+    bench = property(lambda self: self.host.bench)
+
+    def log(self, msg):
+        self.host.log(msg)
 
     # ------------------------------------------------------------------ UI
     def _build(self):
         c = self.cfg
-        top = ttk.Frame(self, padding=(8, 8, 8, 2))
-        top.pack(fill="x")
-        self.var_kr = tk.BooleanVar(value=c["kr"])
-        self.var_us = tk.BooleanVar(value=c["us"])
-        ttk.Checkbutton(top, text="국장 시총 상위", variable=self.var_kr).pack(side="left")
-        self.var_kr_n = tk.StringVar(value=c["kr_n"])
-        ttk.Combobox(top, textvariable=self.var_kr_n, values=["100", "200", "300", "500", "800"], width=5,
-                     state="readonly").pack(side="left")
-        ttk.Label(top, text="종목   ").pack(side="left")
-        ttk.Checkbutton(top, text="미장 S&P500", variable=self.var_us).pack(side="left")
-        self.var_ndx = tk.BooleanVar(value=c["ndx"])
-        self.var_mid = tk.BooleanVar(value=c["mid"])
-        self.var_small = tk.BooleanVar(value=c["small"])
-        ttk.Checkbutton(top, text="+나스닥100", variable=self.var_ndx).pack(side="left")
-        ttk.Checkbutton(top, text="+중형주 S&P400", variable=self.var_mid).pack(side="left")
-        ttk.Checkbutton(top, text="+소형주 S&P600", variable=self.var_small).pack(side="left")
-        ttk.Label(top, text="   촉매 조사: 시장별 정량 상위").pack(side="left")
-        self.var_topn = tk.StringVar(value=c["top_n"])
-        ttk.Combobox(top, textvariable=self.var_topn, values=["20", "40", "60", "100"], width=4,
-                     state="readonly").pack(side="left")
-        self.btn = ttk.Button(top, text="▶ 스캔 시작", command=self.start)
-        self.btn.pack(side="left", padx=10)
-        ttk.Button(top, text="CSV 저장", command=self.save_csv).pack(side="left")
-        ttk.Button(top, text="⚙ 설정", command=self.settings).pack(side="left", padx=4)
-        ttk.Button(top, text="도움말", command=self.help).pack(side="left")
-
-        row2 = ttk.Frame(self, padding=(8, 2))
+        row2 = ttk.Frame(self, padding=(8, 6, 8, 2))
         row2.pack(fill="x")
+        ttk.Label(row2, text="촉매 조사: 시장별 정량 상위").pack(side="left")
+        self.var_topn = tk.StringVar(value=c["top_n"])
+        ttk.Combobox(row2, textvariable=self.var_topn, values=["20", "40", "60", "100"], width=4,
+                     state="readonly").pack(side="left")
         self.var_disc = tk.BooleanVar(value=c["discover"])
-        ttk.Checkbutton(row2, text="📡 이벤트 먼저 찾기 — 최근 공시(SEC 전문 검색)·증권사 리포트 제목에서 촉매 문구가 나온 종목도 조사 (유니버스 밖 포함, 선택한 시장만)",
-                        variable=self.var_disc).pack(side="left")
-        self.var_cache = datacache.tk_controls(row2, c.get("use_cache", True), self.log)
-        autoscan.tk_button(row2, "inflection", self.log, before_save=lambda: ei.save_settings(self._collect()))
+        ttk.Checkbutton(row2, text="📡 이벤트 먼저 찾기 — 최근 공시(SEC 전문 검색)·증권사 리포트 제목에서 촉매 문구가 나온 종목도 조사 (목록 밖 포함, 선택한 시장만)",
+                        variable=self.var_disc).pack(side="left", padx=(12, 0))
+        ttk.Button(row2, text="⚙ 설정", command=self.settings).pack(side="left", padx=8)
         self.ai_lbl = ttk.Label(row2, foreground="#6c3483")
-        self.ai_lbl.pack(side="left", padx=12)
+        self.ai_lbl.pack(side="left", padx=4)
         self._ai_label()
-
-        prog = ttk.Frame(self, padding=(8, 2))
-        prog.pack(fill="x")
-        self.pbar = ttk.Progressbar(prog, mode="determinate")
-        self.pbar.pack(side="left", fill="x", expand=True)
-        self.plabel = ttk.Label(prog, text="대기 중", width=36)
-        self.plabel.pack(side="left", padx=6)
 
         self.nb = ttk.Notebook(self)
         self.nb.pack(fill="both", expand=True, padx=8, pady=4)
@@ -240,12 +200,6 @@ class App(tk.Tk):
             "시장별 상위 종목만 촉매를 조사합니다(상단에서 개수 조절).")).grid(row=2, column=0, columnspan=2, sticky="w")
         self.nb.add(self._trk_tab(), text="  📈 추적 (선정 종목 성과)  ")
 
-        logf = ttk.Frame(self, padding=(8, 0, 8, 8))
-        logf.pack(fill="x")
-        self.log_txt = tk.Text(logf, height=6, state="disabled", bg="#f6f6f6")
-        self.log_txt.pack(fill="x")
-        self.log("찾는 것: 이미 잘 버는 기업이 아니라, 앞으로 이익이 급증할 구체적 계기가 있는데 시장이 그 규모를 과소평가하는 기업.")
-        self.log("※ 투자 참고용이며 투자 권유가 아닙니다. 촉매는 키워드로 찾으므로 근거 원문을 반드시 확인하세요.")
         self.menu = tk.Menu(self, tearoff=0)
         self.menu.add_command(label="🔍 상세 보기 (점수·근거)", command=lambda: self._detail(self._mt))
         self.menu.add_command(label="📈 차트 보기", command=lambda: self._chart(self._mt))
@@ -370,23 +324,20 @@ class App(tk.Tk):
         df = df.reset_index(drop=True)
         if rank:
             df = df.assign(rank=range(1, len(df) + 1))
-        for i, r in df.iterrows():
-            row = r.to_dict()
-            vals = []
-            for k, _, _ in tree.cols:
-                if tree is self.t_ev and k == "score":
-                    vals.append(f"{row.get('score', 0):.2f}")
-                else:
-                    vals.append(fmt(k, row))
+        keys = [k for k, _, _ in tree.cols]
+        is_ev = tree is self.t_ev
+        allvals = []
+        for i, row in enumerate(df.to_dict("records")):
+            vals = [f"{row.get('score', 0):.2f}" if is_ev and k == "score" else fmt(k, row) for k in keys]
             tag = (tagfn or self._tag)(row)
             iid = f"r{i}"
             tree.insert("", "end", iid=iid, values=vals, tags=(tag,) if tag else ())
             self.rowdata[tree][iid] = row
-        f = tkfont.Font(family=FONT[0], size=10)
-        rows = [tree.item(k, "values") for k in tree.get_children("")][:300]
-        for j, (key, title, w) in enumerate(tree.cols):
-            need = max(f.measure(str(t)) for t in [title] + [r[j] for r in rows]) + 24
-            tree.column(key, width=max(w if key in WRAP else 40, min(need, 900 if key == "text" else 520)))
+            allvals.append(vals)
+        if not hasattr(self, "_font"):
+            self._font = tkfont.Font(family=FONT[0], size=10)
+        uitable.autosize(tree, tree.cols, allvals, self._font, floor=lambda key, w: w if key in WRAP else 40,
+                         cap=lambda key: 900 if key == "text" else 520)
 
     # ------------------------------------------------------------------ 메뉴·상세·차트
     def _popup(self, e, tree):
@@ -577,93 +528,21 @@ class App(tk.Tk):
         def ok():
             c.update(sec_ua=v_ua.get().strip() or cat.SEC_UA_DEFAULT, ai_on=v_on.get(), ai_key=v_key.get().strip(),
                      ai_model=v_model.get().strip() or cat.AI_MODEL_DEFAULT, ai_max=v_max.get())
-            ei.save_settings(self._collect())
+            self.host.save_settings()
             self._ai_label()
             win.destroy()
         ttk.Button(f, text="저장", command=ok).grid(row=10, column=0, sticky="w")
 
-    # ------------------------------------------------------------------ 로그·큐
-    def log(self, msg):
-        self.log_txt.configure(state="normal")
-        self.log_txt.insert("end", f"[{dt.datetime.now():%H:%M:%S}] {msg}\n")
-        self.log_txt.see("end")
-        self.log_txt.configure(state="disabled")
-
-    def _poll(self):
-        try:
-            while True:
-                kind, p = self.q.get_nowait()
-                if kind == "log":
-                    self.log(p)
-                elif kind == "prog":
-                    label, a, b = p
-                    self.pbar["maximum"] = max(b, 1)
-                    self.pbar["value"] = a
-                    self.plabel.configure(text=f"{label} {a}/{b}")
-                elif kind == "done":
-                    self._show(p)
-                elif kind == "track":
-                    self._show_tracking(*p)
-                elif kind == "error":
-                    self._idle("오류")
-                    messagebox.showerror("오류", p)
-        except queue.Empty:
-            pass
-        self.after(100, self._poll)
-
-    def _idle(self, text):
-        self.busy = False
-        self.btn.configure(state="normal")
-        self.plabel.configure(text=text)
-
     # ------------------------------------------------------------------ 스캔
-    def start(self):
-        if not (self.var_kr.get() or self.var_us.get()):
-            messagebox.showwarning("알림", "국장 또는 미장을 하나 이상 선택하세요.")
-            return
-        if self.busy:
-            return
-        self.busy = True
-        self.btn.configure(state="disabled")
-        c = self._collect()
-        o = dict(kr=c["kr"], us=c["us"], kr_n=int(c["kr_n"]), ndx=c["ndx"], mid=c["mid"], small=c["small"],
-                 top_n=int(c["top_n"]), discover=c["discover"], sec_ua=c.get("sec_ua"),
-                 ai={"on": bool(c.get("ai_on")), "key": c.get("ai_key"), "model": c.get("ai_model"), "max": c.get("ai_max")})
-        threading.Thread(target=self._worker, args=(o,), daemon=True).start()
+    def opts(self):
+        """스캔에 쓸 이 전략의 설정."""
+        c = self.collect()
+        return {"top_n": int(c["top_n"]), "discover": bool(c["discover"]), "sec_ua": c.get("sec_ua"),
+                "ai": {"on": bool(c.get("ai_on")), "key": c.get("ai_key"), "model": c.get("ai_model"),
+                       "max": c.get("ai_max")}}
 
-    def _worker(self, o):
-        log = lambda m: self.q.put(("log", m))  # noqa: E731
-        prog = lambda label, a, b: self.q.put(("prog", (label, a, b)))  # noqa: E731
-        try:
-            uni = []
-            if o["kr"]:
-                uni += universe.load_kr(o["kr_n"], log=log)
-            if o["us"]:
-                uni += universe.load_us(o["ndx"], log=log)
-                seen = {u["ticker"] for u in uni}
-                uni += [u for u in universe.load_us_ext(o["mid"], o["small"], log=log) if u["ticker"] not in seen]
-            for u in uni:
-                u.setdefault("code", u["ticker"])
-            log(f"총 {len(uni)}종목 — 전망치 조회 후 상위 종목의 공시·리포트를 읽으므로 10~30분 걸릴 수 있습니다.")
-            bidx = screener.download_prices(list(universe.BENCHMARKS.values()), log=log)
-            self.bench = {k: bidx.get(v) for k, v in universe.BENCHMARKS.items()}
-            res, prices = ei.run_scan(uni, log=log, progress=prog, top_n=o["top_n"], discover=o["discover"],
-                                      sec_ua=o["sec_ua"], ai=o["ai"],
-                                      markets={m for m, on in (("KR", o["kr"]), ("US", o["us"])) if on},
-                                      bench=self.bench)
-            self.prices = prices
-            self.health = health.check("inflection", uni, prices, res, self.bench)
-            for w in self.health:
-                log("⚠ " + w)
-            snap = ei.save_snapshot(res)
-            n = ei.record_picks(res)
-            log(f"스냅샷 저장: {snap} · 추적 목록 {n}건 기록")
-            datacache.finish_log(log)
-            self.q.put(("done", res))
-        except Exception:  # noqa: BLE001
-            self.q.put(("error", traceback.format_exc()))
-
-    def _show(self, res):
+    def show(self, res):
+        """결과를 표에 채운다. 반환 (상태 표시줄 문구, 한 줄 요약, 상세 안내문)."""
         self.res = res
         df = enrich(res)
         inv = df[df["investigated"]] if not df.empty else df
@@ -688,13 +567,11 @@ class App(tk.Tk):
         nb = int((inv["verdict"] == ei.BUY).sum()) if not inv.empty else 0
         ni = int((inv["verdict"] == ei.IDEA).sum()) if not inv.empty else 0
         nf = int(df["error"].notna().sum()) if "error" in df else 0
-        hw = getattr(self, "health", [])
         nnow = int((inv["action"] == ei.BUY_NOW_ACTION).sum()) if not inv.empty and "action" in inv else 0
-        self._idle(f"완료: 🚀 {nb}(🟢 {nnow}) · 💡 {ni} / 촉매 조사 {len(inv)}" + (f" / ⚠ 조회 실패 {nf}" if nf else "")
-                   + (f" / ⚠ 데이터 경고 {len(hw)}" if hw else ""))
-        self.nb.select(0)
-        msg = ((health.text(hw) + "\n\n") if hw else "") + \
-            f"촉매 조사 {len(inv)}종목 중  🚀 변곡점 후보 {nb}종목 (그중 🟢 지금 매수 구간 {nnow}) · 💡 촉매 있음·전망 미반영 {ni}종목"
+        status = f"🚀 {nb}(🟢 {nnow}) · 💡 {ni} / 촉매 조사 {len(inv)}" + (f" / ⚠ 조회 실패 {nf}" if nf else "")
+        summary = f"🚀 실적 변곡점 — 후보 {nb}종목 (그중 🟢 지금 매수 구간 {nnow}) · 💡 촉매 있음·전망 미반영 {ni}종목"
+        msg = (f"촉매 조사 {len(inv)}종목 중  🚀 변곡점 후보 {nb}종목 (그중 🟢 지금 매수 구간 {nnow}) · "
+               f"💡 촉매 있음·전망 미반영 {ni}종목")
         for v, label in ((ei.BUY_NOW_ACTION, None), (ei.BUY_WAIT_ACTION, None), (ei.IDEA, ei.IDEA)):
             if inv.empty:
                 continue
@@ -711,7 +588,7 @@ class App(tk.Tk):
             msg += f"\n\n⚠ Yahoo 요청 제한 등으로 전망치를 받지 못한 종목 {nf}개 — 몇 분 뒤 다시 스캔하면 대부분 해결됩니다."
         msg += ("\n\n※ 촉매는 공시·리포트의 키워드로 찾습니다. '🧭 촉매 근거' 탭에서 원문을 꼭 확인하세요."
                 "\n※ 사건이 알려졌다는 것과 주가에 충분히 반영됐다는 것은 별개 — '괴리'·'상승 여력'·'하락 위험'을 함께 보세요.")
-        messagebox.showinfo("스캔 결과", msg)
+        return status, summary, msg
 
     # ------------------------------------------------------------------ 추적
     def refresh_tracking(self):
@@ -719,9 +596,10 @@ class App(tk.Tk):
         if picks.empty:
             messagebox.showinfo("알림", "아직 기록된 선정 종목이 없습니다. 스캔하면 자동으로 기록됩니다.")
             return
-        if self.busy:
+        if self.host.busy:
             return
-        self.busy = True
+        self.host.busy = True
+        q = self.host.q
 
         def work():
             try:
@@ -729,64 +607,46 @@ class App(tk.Tk):
                 need = [t for t in picks["ticker"].unique() if t not in self.prices]
                 p = dict(self.prices)
                 if need:
-                    self.q.put(("log", f"추적 종목 가격 조회 {len(need)}종목..."))
+                    q.put(("log", f"추적 종목 가격 조회 {len(need)}종목..."))
                     p.update(screener.download_prices(need, log=lambda m: None))
-                if not self.bench:
+                if not self.host.bench:
                     b = screener.download_prices(list(universe.BENCHMARKS.values()), log=lambda m: None)
-                    self.bench = {k: b.get(v) for k, v in universe.BENCHMARKS.items()}
-                summ, det = earnmom.tracking(picks, p, self.bench)
+                    self.host.bench = {k: b.get(v) for k, v in universe.BENCHMARKS.items()}
+                summ, det = earnmom.tracking(picks, p, self.host.bench)
                 if not det.empty:
                     det["손절·매도 결과"] = (det["손절·매도 결과"].str.replace("손절", "재검토선(-25%) 이탈")
                                          .str.replace("1차 매도", "적정가치 도달"))
-                self.q.put(("track", (summ, det)))
+                q.put(("call", lambda: self._show_tracking(summ, det)))
             except Exception:  # noqa: BLE001
-                self.q.put(("error", traceback.format_exc()))
+                q.put(("error", traceback.format_exc()))
         threading.Thread(target=work, daemon=True).start()
 
     def _show_tracking(self, summ, det):
-        self.busy = False
+        self.host.busy = False
         tg = lambda r: "pos" if (r.get("평균초과수익") or r.get("초과수익") or 0) > 0 else "down"  # noqa: E731
         self._fill(self.t_trs, summ, tagfn=tg)
         self._fill(self.t_trd, det, tagfn=tg)
         self.nb.select(4)
         self.log(f"추적 갱신: 선정 기록 {len(det)}건")
 
-    # ------------------------------------------------------------------ 저장·종료
-    def _collect(self):
-        self.cfg.update(kr=self.var_kr.get(), us=self.var_us.get(), kr_n=self.var_kr_n.get(), ndx=self.var_ndx.get(),
-                        mid=self.var_mid.get(), small=self.var_small.get(), top_n=self.var_topn.get(),
-                        discover=self.var_disc.get(), use_cache=self.var_cache.get())
+    # ------------------------------------------------------------------ 설정·저장
+    def collect(self):
+        """이 탭의 설정을 cfg 에 반영해 돌려준다 (종목 범위·저장 재사용은 통합 창이 채운다)."""
+        self.cfg.update(top_n=self.var_topn.get(), discover=self.var_disc.get())
         return self.cfg
 
-    def _on_close(self):
-        ei.save_settings(self._collect())
-        self.destroy()
-
-    def save_csv(self):
+    def save_csv(self, folder, stamp):
         if self.res.empty:
-            messagebox.showinfo("알림", "먼저 스캔하세요.")
-            return
-        d = filedialog.askdirectory(title="CSV 저장 폴더 선택")
-        if not d:
-            return
-        stamp = dt.datetime.now().strftime("%Y%m%d_%H%M")
-        df = enrich(self.res).drop(columns=["evidence", "negatives"], errors="ignore")
-        df.to_csv(os.path.join(d, f"실적변곡점_{stamp}.csv"), index=False, encoding="utf-8-sig")
+            return None
+        path = os.path.join(folder, f"실적변곡점_{stamp}.csv")
+        enrich(self.res).drop(columns=["evidence", "negatives"], errors="ignore").to_csv(path, index=False, encoding="utf-8-sig")
         ev = []
         for r in self.res.to_dict("records"):
             for e in r.get("evidence") or []:
                 ev.append({"ticker": r["ticker"], "name": r.get("name"), **e})
         if ev:
-            pd.DataFrame(ev).to_csv(os.path.join(d, f"실적변곡점_촉매근거_{stamp}.csv"), index=False, encoding="utf-8-sig")
-        self.log(f"CSV 저장: {d}")
-
-    def help(self):
-        win = tk.Toplevel(self)
-        win.title("도움말 — 미래 실적 변곡점 스크리너")
-        t = tk.Text(win, width=118, height=46, wrap="word")
-        t.insert("1.0", HELP)
-        t.configure(state="disabled")
-        t.pack(fill="both", expand=True, padx=8, pady=8)
+            pd.DataFrame(ev).to_csv(os.path.join(folder, f"실적변곡점_촉매근거_{stamp}.csv"), index=False, encoding="utf-8-sig")
+        return path
 
 
 HELP = """[무엇을 찾나] 이미 돈을 잘 버는 기업이 아니라, 앞으로 돈을 많이 벌 수밖에 없는 '구체적인 계기'가 있는데
@@ -867,27 +727,6 @@ CAN SLIM(이미 오르기 시작한 성장주)·실적 모멘텀(전망치가 �
 데이터: Yahoo Finance(전망치·재무·주가), SEC EDGAR, DART, 네이버 증권. ※ 투자 참고용이며 투자 권유가 아닙니다."""
 
 
-def selftest():
-    try:
-        import chart
-        assert chart.open_window and ei.run_scan and cat.collect
-        os.environ.setdefault("APPDATA", os.getcwd())
-        a = App()
-        a.after(1500, a.destroy)
-        a.mainloop()
-        with open("selftest_ei.log", "w", encoding="utf-8") as f:
-            f.write("OK\n")
-        os._exit(0)
-    except Exception:  # noqa: BLE001
-        with open("selftest_ei.log", "w", encoding="utf-8") as f:
-            f.write(traceback.format_exc())
-        os._exit(1)
-
-
-if __name__ == "__main__":
-    if "--auto" in sys.argv or "--auto-selftest" in sys.argv:      # 매일 자동 스캔 (창 없이)
-        import autoscan as _auto
-        os._exit(_auto.main("inflection", selftest="--auto-selftest" in sys.argv))
-    if "--selftest" in sys.argv:
-        selftest()
-    App().mainloop()
+if __name__ == "__main__":                       # 통합 창으로 실행
+    import es_app
+    es_app.main()

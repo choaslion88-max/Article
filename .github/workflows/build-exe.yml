@@ -44,48 +44,26 @@ jobs:
           $last = "$env:APPDATA\StockScreenerCache\auto\canslim_last.json"
           Get-Content $last -ErrorAction SilentlyContinue
           if ($p.ExitCode -ne 0 -or -not (Test-Path $last)) { exit 1 }
-      - name: Build exe (실적 모멘텀 스크리너)
+      - name: Build exe (실적 스크리너 — 실적 모멘텀 + 실적 변곡점 통합)
         run: >
-          python -m PyInstaller --noconfirm --onefile --windowed --name EarningsMomentum_Screener
+          python -m PyInstaller --noconfirm --onefile --windowed --name Earnings_Screener
           --collect-all yfinance --collect-all curl_cffi --collect-all FinanceDataReader
-          --collect-data certifi --hidden-import matplotlib.backends.backend_tkagg em_app.py
-      - name: Smoke test exe (실적 모멘텀)
+          --collect-data certifi --hidden-import matplotlib.backends.backend_tkagg es_app.py
+      - name: Smoke test exe (실적 스크리너)
         shell: pwsh
         timeout-minutes: 5
         run: |
-          $p = Start-Process -FilePath dist\EarningsMomentum_Screener.exe -ArgumentList "--selftest" -Wait -PassThru
-          Get-Content selftest_em.log -ErrorAction SilentlyContinue
+          $p = Start-Process -FilePath dist\Earnings_Screener.exe -ArgumentList "--selftest" -Wait -PassThru
+          Get-Content selftest_es.log -ErrorAction SilentlyContinue
           if ($p.ExitCode -ne 0) { exit 1 }
-      - name: Auto-scan self-test (earnmom)
+      - name: Auto-scan self-test (earnings)
         shell: pwsh
         timeout-minutes: 5
         run: |
-          $env:APPDATA = "$PWD\autotest_earnmom"
+          $env:APPDATA = "$PWD\autotest_earnings"
           New-Item -ItemType Directory -Force -Path $env:APPDATA | Out-Null
-          $p = Start-Process -FilePath dist\EarningsMomentum_Screener.exe -ArgumentList "--auto-selftest" -Wait -PassThru
-          $last = "$env:APPDATA\StockScreenerCache\auto\earnmom_last.json"
-          Get-Content $last -ErrorAction SilentlyContinue
-          if ($p.ExitCode -ne 0 -or -not (Test-Path $last)) { exit 1 }
-      - name: Build exe (실적 변곡점 스크리너)
-        run: >
-          python -m PyInstaller --noconfirm --onefile --windowed --name EarningsInflection_Screener
-          --collect-all yfinance --collect-all curl_cffi --collect-all FinanceDataReader
-          --collect-data certifi --hidden-import matplotlib.backends.backend_tkagg ei_app.py
-      - name: Smoke test exe (실적 변곡점)
-        shell: pwsh
-        timeout-minutes: 5
-        run: |
-          $p = Start-Process -FilePath dist\EarningsInflection_Screener.exe -ArgumentList "--selftest" -Wait -PassThru
-          Get-Content selftest_ei.log -ErrorAction SilentlyContinue
-          if ($p.ExitCode -ne 0) { exit 1 }
-      - name: Auto-scan self-test (inflection)
-        shell: pwsh
-        timeout-minutes: 5
-        run: |
-          $env:APPDATA = "$PWD\autotest_inflection"
-          New-Item -ItemType Directory -Force -Path $env:APPDATA | Out-Null
-          $p = Start-Process -FilePath dist\EarningsInflection_Screener.exe -ArgumentList "--auto-selftest" -Wait -PassThru
-          $last = "$env:APPDATA\StockScreenerCache\auto\inflection_last.json"
+          $p = Start-Process -FilePath dist\Earnings_Screener.exe -ArgumentList "--auto-selftest" -Wait -PassThru
+          $last = "$env:APPDATA\StockScreenerCache\auto\earnings_last.json"
           Get-Content $last -ErrorAction SilentlyContinue
           if ($p.ExitCode -ne 0 -or -not (Test-Path $last)) { exit 1 }
       - uses: actions/upload-artifact@v4
@@ -94,9 +72,5 @@ jobs:
           path: canslim/dist/CANSLIM_Screener.exe
       - uses: actions/upload-artifact@v4
         with:
-          name: EarningsMomentum_Screener-windows
-          path: canslim/dist/EarningsMomentum_Screener.exe
-      - uses: actions/upload-artifact@v4
-        with:
-          name: EarningsInflection_Screener-windows
-          path: canslim/dist/EarningsInflection_Screener.exe
+          name: Earnings_Screener-windows
+          path: canslim/dist/Earnings_Screener.exe

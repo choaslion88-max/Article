@@ -182,8 +182,9 @@ def _fetch_pass(items, workers, progress, out, fetch=None):
 RETRY_PASSES = ((1, 2), (3, 1))   # (기다림 배수, 동시 요청 수): 실패 종목만 30초 뒤 2개씩, 그래도 남으면 90초 뒤 1개씩
 
 
-def fetch_all(items: list[dict], workers=4, progress=None, log=print, retry_wait=30, fetch=None):
-    """전체 조회 → 실패 종목만 쉬었다가 천천히 다시 조회(최대 2번).
+def fetch_all(items: list[dict], workers=8, progress=None, log=print, retry_wait=30, fetch=None):
+    """전체 조회(동시 8개 — Yahoo 요청 간격은 ydata 의 속도 조절이 따로 지키고, 동시 수는 네이버 응답 대기를 줄이는 용도)
+    → 실패 종목만 쉬었다가 천천히 다시 조회(최대 2번).
     그래도 실패한 종목은 결과에서 '조회 실패'로 표시된다 (조용히 빠지지 않게).
     받은 종목은 저장되므로, 다시 스캔하면 실패한 종목만 새로 받는다."""
     fetch = fetch or fetch_one

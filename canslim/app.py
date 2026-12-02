@@ -21,6 +21,7 @@ import health
 import screener
 import session
 import settings
+import uitable
 import universe
 
 APP_TITLE = "CAN SLIM 종목 추천기 (국장 · 미장)"
@@ -377,12 +378,12 @@ class App(tk.Tk):
         tree.heading(col, command=lambda: self._sort(tree, col, not rev))
 
     def _autofit(self, tree):
-        f = tkfont.Font(family=FONT[0], size=10, weight="bold")
-        rows = [tree.item(k, "values") for k in tree.get_children("")]
-        for i, (key, title, w) in enumerate(tree.cols):
-            texts = [title] + [str(r[i]) for r in rows if i < len(r)]
-            need = max(f.measure(t) for t in texts) + 24
-            tree.column(key, width=max(w, min(need, 900)))
+        """열 너비 맞춤 — 칸마다 재지 않고 열마다 가장 긴 값만 잰다 (uitable)."""
+        if not hasattr(self, "_font"):
+            self._font = tkfont.Font(family=FONT[0], size=10, weight="bold")
+        n = len(tree.cols)
+        rows = [r for r in (tree.item(k, "values") for k in tree.get_children("")) if len(r) >= n]
+        uitable.autosize(tree, tree.cols, rows, self._font, floor=lambda key, w: w, cap=900)
 
     # ================================================================== 표 채우기
     def _fill(self, tree, df, rank=True):

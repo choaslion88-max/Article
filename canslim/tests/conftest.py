@@ -17,6 +17,7 @@ def _isolated_cache(monkeypatch, tmp_path):
     # 요청 속도 조절·요청 제한 휴식은 실제 시간이 걸리므로 테스트에서는 0으로
     monkeypatch.setattr(ydata, "BASE_INTERVAL", 0.0)
     monkeypatch.setattr(ydata, "COOLDOWNS", (0,))
+    monkeypatch.setattr(ydata, "_supported", None)        # 테스트마다 가짜 yfinance 가 달라서 매번 다시 판단
     ydata.reset_limiter()
     yield
     ydata.reset_limiter()

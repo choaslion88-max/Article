@@ -81,6 +81,8 @@ def _yahoo(ticker, retries=4):
     저장해 둔 부분은 재사용(ydata). 요청 제한이면 RuntimeError — '전망치 없음'으로 넘기지 않는다."""
     import ydata
     _, tv, info, eh = ydata.estimates(ticker, retries)
+    info = dict(info or {})
+    info["_ends"] = tv.get("ends") or {}                # 올해·내년 전망의 회계연도 종료일 (향후 4분기 가중치에 사용)
     return tv.get("tr"), tv.get("rv"), tv.get("ee"), tv.get("re"), info, eh
 
 
@@ -123,6 +125,8 @@ def fetch_one(ticker: str, market: str):
         rec[f"{tag}_ago"] = _get(ee, per, "yearAgoEps")
         rec[f"{tag}_up30"] = _get(rv, per, "upLast30days")
         rec[f"{tag}_down30"] = _get(rv, per, "downLast30days")
+    ends = info.get("_ends") or {}
+    rec["fy1_end"], rec["fy2_end"] = ends.get("0y"), ends.get("+1y")
     rec["fy0_eps"] = rec.pop("fy1_ago")
     fill = None
     if market != "US" and _m(rec.get("fy1_eps")) and _m(rec.get("fy2_eps")):
@@ -135,6 +139,7 @@ def fetch_one(ticker: str, market: str):
             rec[f"{tag}_analysts"] = fill.get("analysts")
             rec[f"{tag}_up30"] = rec[f"{tag}_down30"] = None
         rec["fy0_eps"] = fill.get("fy0_eps") if not _m(fill.get("fy0_eps")) else rec.get("fy0_eps")
+        rec["fy1_end"], rec["fy2_end"] = fill.get("fy1_end"), fill.get("fy2_end")
         rec["est_src"] = fill["est_src"]
     rec.pop("fy2_ago", None)
     rec["rev0"] = _get(re_, "0y", "yearAgoRevenue")
@@ -183,7 +188,7 @@ def _fetch_pass(items, workers, progress, out, fetch):
                 progress(i, len(futs))
 
 
-def fetch_all(items, workers=4, progress=None, log=print, retry_wait=30, fetch=None):
+def fetch_all(items, workers=8, progress=None, log=print, retry_wait=30, fetch=None):
     """실적 모멘텀과 같은 방식: 실패 종목만 30초·90초 뒤 천천히 다시 조회."""
     import earnmom
     return earnmom.retry_fetch(items, fetch or fetch_one, workers, progress, log, retry_wait)
@@ -201,7 +206,17 @@ def change(cur, ago):
 
 
 def fy_fraction(r, today):
-    """올해 회계연도 경과 비율 (0~1). 자료가 없으면 12월 결산으로 가정."""
+    """올해(FY1) 회계연도 경과 비율 (0~1)과 결산월.
+    FY1 전망의 종료일(fy1_end)이 있으면 그 날짜까지 남은 기간으로 직접 계산한다 — 결산이 끝났는데 아직 실적
+    발표 전이라 '올해'가 끝난 회계연도를 가리키는 경우(경과 100%)나 결산월이 바뀐 회사도 맞게 처리된다.
+    없으면 직전 결산일(없으면 12월 결산 가정)로부터 추정."""
+    end = r.get("fy1_end")
+    if isinstance(end, str) and end:
+        try:
+            e = dt.date.fromisoformat(end[:10])
+            return 1.0 - min(max((e - today).days / 365.25, 0.0), 1.0), e.month
+        except ValueError:
+            pass
     ts = r.get("fy_end_ts")
     if not _m(ts):
         last = dt.datetime.fromtimestamp(ts, dt.timezone.utc).date()
@@ -526,7 +541,8 @@ def _region(market) -> str:
 
 def run_scan(universe: list[dict], *, log=print, progress=None, prices=None, fetch_fn=None, top_n=40,
              manual=None, discover=False, sec_ua=None, ai=None, today=None, collect_fn=None, markets=None,
-             bench: dict | None = None, bounce_mode: str | None = None):
+             bench: dict | None = None, bounce_mode: str | None = None, price_period: str | None = None,
+             fill_prices: bool = False):
     """반환 (결과 DataFrame, prices). ai = {"key":..., "model":..., "max":..} 이면 상위 종목을 Claude로 추가 분석.
     markets: 화면에서 고른 시장 {"KR", "US"} — 이벤트 탐색·내 촉매 입력 종목도 이 시장만 넣는다 (None 이면 전부)."""
     import screener
@@ -581,10 +597,16 @@ def run_scan(universe: list[dict], *, log=print, progress=None, prices=None, fet
             log(f"  국장 리포트 검색: {n}개 종목")
         except Exception as e:  # noqa: BLE001
             log(f"  국장 리포트 검색 실패: {e}")
+    pkw = {"period": price_period} if price_period else {}
     if prices is None:
         log(f"가격 데이터 다운로드 중... ({len(meta)}종목)")
-        prices = screener.download_prices(list(meta), log=log,
+        prices = screener.download_prices(list(meta), log=log, **pkw,
                                           progress=(lambda a, b: progress("가격", a, b)) if progress else None)
+    elif fill_prices:                                 # 넘겨받은 가격에 없는 종목(이벤트 탐색·내 촉매)만 더 받는다
+        need = [t for t in meta if t not in prices]
+        if need:
+            log(f"가격 데이터 추가 다운로드... ({len(need)}종목)")
+            prices = {**prices, **screener.download_prices(need, log=log, **pkw)}
     log(f"애널리스트 전망치·재무 조회 중... ({len(meta)}종목)")
     data = fetch_fn(list(meta.values()), progress=(lambda a, b: progress("전망치", a, b)) if progress else None)
     rows = []
@@ -725,7 +747,7 @@ def data_dir():
 SNAP_COLS = ["ticker", "name", "market", "price", "fy0_eps", "fy1_eps", "fy2_eps", "fy1_eps_90d", "fy2_eps_90d",
              "ttm_eps", "ntm_eps", "ntm_growth", "cum2", "ret_6m", "gap", "fair_value", "upside", "downside",
              "fy2_rev90", "cat_points", "cat_types", "cat_when", "score", "verdict", "ntm_chg30", "up30", "down30",
-             "t_verdict", "t_method", "t_entry", "t_stop", "action", "est_src"]
+             "t_verdict", "t_method", "t_entry", "t_stop", "action", "est_src", "fy1_end", "fy2_end"]
 
 
 def save_snapshot(res: pd.DataFrame, when: dt.datetime | None = None):

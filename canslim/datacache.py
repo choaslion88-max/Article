@@ -89,18 +89,48 @@ def save(ns: str, key: str, value, until: float):
 
 def forget(ns: str, key: str):
     """저장분 하나를 지운다 (잘못 저장된 빈 응답을 버릴 때)."""
+    if _session is not None:
+        _session.pop((ns, str(key)), None)
     try:
         os.remove(_path(ns, key))
     except OSError:
         pass
 
 
+# 스캔 한 번 동안의 메모리 저장 — 같은 스캔 안에서 두 전략(실적 모멘텀·변곡점)이 같은 종목 데이터를 두 번 받지 않게 한다.
+# '저장 데이터 재사용'을 꺼도 동작한다(같은 스캔 안에서 받은 값은 어차피 방금 받은 새 데이터).
+_session: dict | None = None
+
+
+class session:
+    """with datacache.session(): ... — 블록 안에서 memo() 로 받은 값은 블록이 끝날 때까지 메모리에서 재사용."""
+
+    def __enter__(self):
+        global _session
+        self._outer = _session
+        if _session is None:
+            _session = {}
+        return self
+
+    def __exit__(self, *exc):
+        global _session
+        _session = self._outer
+        return False
+
+
 def memo(ns: str, key: str, fetch, ttl, *, keep=None):
     """저장분이 유효하면 그것을, 아니면 fetch() 결과를 저장하고 반환.
     ttl: 초(숫자) 또는 ttl(값) → 초 를 돌려주는 함수. keep(값) 이 False 면 저장하지 않음(빈 응답 등)."""
+    sess = _session
+    sk = (ns, str(key))
+    if sess is not None and sk in sess:
+        _count(ns, True)
+        return sess[sk]
     got = load(ns, key)
     if got is not None and time.time() < got[2]:
         _count(ns, True)
+        if sess is not None:
+            sess[sk] = got[0]
         return got[0]
     value = fetch()
     _count(ns, False)
@@ -108,6 +138,8 @@ def memo(ns: str, key: str, fetch, ttl, *, keep=None):
         sec = ttl(value) if callable(ttl) else ttl
         if sec and sec > 0:
             save(ns, key, value, time.time() + sec)
+            if sess is not None:
+                sess[sk] = value
     return value
 
 
@@ -155,7 +187,7 @@ def stats_text(reset=True):
     if not items:
         return ""
     names = {"price": "가격", "yahoo_trend": "전망치", "yahoo_info": "기업 정보", "yahoo_hist": "실적 발표 이력",
-             "yahoo_qstmt": "분기 재무", "yahoo_astmt": "연간 재무", "naver": "네이버", "universe": "종목 목록",
+             "yahoo_qstmt": "분기 재무", "yahoo_astmt": "연간 재무", "yahoo_stmt": "손익계산서", "yahoo_bundle": "Yahoo 묶음", "naver": "네이버", "universe": "종목 목록",
              "sec": "SEC 공시", "dart": "DART", "research": "리포트", "ai": "AI 분석", "wise": "네이버 컨센서스"}
     return "저장 데이터 재사용 — " + ", ".join(f"{names.get(k, k)} {v[0]:,}/{v[0] + v[1]:,}" for k, v in sorted(items))
 

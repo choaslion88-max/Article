@@ -1,9 +1,9 @@
-"""매일 자동 스캔 — 창 없이 스캔하고 스냅샷·추적 기록·데이터 점검 결과를 남긴 뒤 끝낸다 (세 스크리너 공통).
+"""매일 자동 스캔 — 창 없이 스캔하고 스냅샷·추적 기록·데이터 점검 결과를 남긴 뒤 끝낸다 (CAN SLIM · 실적 스크리너 공통).
 
-exe(또는 파이썬 스크립트)를 '--auto' 로 실행하면 main(app) 이 돈다.
+exe(또는 파이썬 스크립트)를 '--auto' 로 실행하면 main(app) 이 돈다. app = 'canslim' | 'earnings'(실적 모멘텀+변곡점 통합).
   - 설정: 각 프로그램에서 마지막으로 저장한 값 (화면에서 바꾸고 닫으면 저장됨)
   - 기록: 저장소(datacache.root())/auto 폴더 — {app}_YYYYMMDD.log, {app}_last.json
-  - 세 프로그램의 자동 스캔이 겹치면 Yahoo 요청 제한에 더 잘 걸리므로, 앞의 것이 끝날 때까지 기다린다(잠금 파일)
+  - 두 프로그램의 자동 스캔이 겹치면 Yahoo 요청 제한에 더 잘 걸리므로, 앞의 것이 끝날 때까지 기다린다(잠금 파일)
 등록·해제는 wintask.py (Windows 작업 스케줄러), 화면은 tk_button / startup_notice.
 """
 from __future__ import annotations
@@ -20,8 +20,8 @@ import pandas as pd
 import datacache
 import health
 
-APPS = {"canslim": "CAN SLIM", "earnmom": "실적 모멘텀", "inflection": "실적 변곡점"}
-DEFAULT_TIME = {"canslim": "07:10", "earnmom": "07:30", "inflection": "07:50"}   # 미장 마감 뒤 · 국장 개장 전
+APPS = {"canslim": "CAN SLIM", "earnings": "실적 스크리너(모멘텀+변곡점)"}
+DEFAULT_TIME = {"canslim": "07:10", "earnings": "07:30"}   # 미장 마감 뒤 · 국장 개장 전
 LOCK_WAIT = 3 * 3600           # 다른 자동 스캔을 최대 3시간까지 기다림
 LOCK_STALE = 4 * 3600          # 4시간 넘은 잠금은 비정상 종료로 보고 무시
 
@@ -76,22 +76,6 @@ def _unlock(path):
 # ======================================================================
 # 스크리너별 실행
 # ======================================================================
-def _universe(cfg, log, ext=False):
-    import universe
-    uni = []
-    if cfg.get("kr"):
-        uni += universe.load_kr(int(cfg.get("kr_n") or 300), log=log)
-    if cfg.get("us"):
-        uni += universe.load_us(bool(cfg.get("ndx", True)), log=log)
-        if ext:
-            seen = {u["ticker"] for u in uni}
-            uni += [u for u in universe.load_us_ext(bool(cfg.get("mid")), bool(cfg.get("small")), log=log)
-                    if u["ticker"] not in seen]
-    for u in uni:
-        u.setdefault("code", u["ticker"])
-    return uni
-
-
 def _bench(log):
     import screener
     import universe
@@ -150,47 +134,18 @@ def run_canslim(log):
     return {"주도주": len(ldf), "추세전환": len(tdf), "지금 매수": n_now}, warns
 
 
-def run_earnmom(log):
+def run_earnings(log):
+    """실적 스크리너 통합 스캔 (실적 모멘텀 + 실적 변곡점) — 화면과 같은 엔진(earnscan.scan_all)."""
     import earnmom as em
-    cfg = em.load_settings()
-    datacache.ENABLED = bool(cfg.get("use_cache", True))
-    uni = _universe(cfg, log)
-    bench = _bench(log)
-    aaii = {k: cfg[k] for k in ("min_rev", "min_analysts", "down_scope") if k in cfg}
-    trend = {k: cfg[k] for k in ("trend_on", "above_200", "min_rs") if k in cfg}
-    top = int(cfg.get("top") or 30)
-    res, prices = em.run_scan(uni, aaii=aaii, trend=trend, log=log, bench=bench, top_n=top,
-                              bounce_mode=cfg.get("bounce_mode"))
-    warns = health.check("earnmom", uni, prices, res, bench)
-    em.save_snapshot(res)
-    n = em.record_picks(res, top_n=top)
-    rec, _ = em.candidates(res, prices)
-    g = rec["grade"].value_counts() if not rec.empty else pd.Series(dtype=int)
-    return {"AAII 충족": int(res["aaii_pass"].sum()) if not res.empty else 0,
-            "등급": " ".join(f"{k}{int(g.get(k, 0))}" for k in ("S", "A", "B", "C", "대기")), "추적 기록": n}, warns
-
-
-def run_inflection(log):
+    import earnscan
     import inflection as ei
-    cfg = ei.load_settings()
-    datacache.ENABLED = bool(cfg.get("use_cache", True))
-    uni = _universe(cfg, log, ext=True)
-    bench = _bench(log)
-    ai = {"on": bool(cfg.get("ai_on")), "key": cfg.get("ai_key"), "model": cfg.get("ai_model"), "max": cfg.get("ai_max")}
-    res, prices = ei.run_scan(uni, log=log, top_n=int(cfg.get("top_n") or 40), discover=bool(cfg.get("discover")),
-                              sec_ua=cfg.get("sec_ua"), ai=ai,
-                              markets={m for m, on in (("KR", cfg.get("kr")), ("US", cfg.get("us"))) if on}, bench=bench)
-    warns = health.check("inflection", uni, prices, res, bench)
-    ei.save_snapshot(res)
-    n = ei.record_picks(res)
-    v = res["verdict"] if not res.empty else pd.Series(dtype=str)
-    a = res["action"] if "action" in res else pd.Series(dtype=str)
-    return {"변곡점 후보": int((v == ei.BUY).sum()), "그중 지금 매수 구간": int((a == ei.BUY_NOW_ACTION).sum()),
-            "촉매 있음·전망 미반영": int((v == ei.IDEA).sum()),
-            "추적 기록": n}, warns
+    ce, ci = em.load_settings(), ei.load_settings()
+    datacache.ENABLED = bool(ci.get("use_cache", True)) and bool(ce.get("use_cache", True))
+    out = earnscan.scan_all(ce, ci, log=log)
+    return earnscan.summary(out), out["warnings"]
 
 
-RUNNERS = {"canslim": run_canslim, "earnmom": run_earnmom, "inflection": run_inflection}
+RUNNERS = {"canslim": run_canslim, "earnings": run_earnings}
 
 
 # ======================================================================
@@ -322,7 +277,7 @@ def open_dialog(root, app, log, before_save=None):
     ttk.Label(frm, foreground="#555", justify="left", text=(
         "· 화면에서 마지막으로 저장한 설정(시장·종목 수·조건)으로 스캔합니다. 등록할 때 지금 화면 설정을 저장합니다.\n"
         "· 결과: 스냅샷·추적 기록·데이터 점검. 다음에 프로그램을 열면 지난 자동 스캔 결과를 알려줍니다.\n"
-        "· 기본 시각은 미장 마감 뒤·국장 개장 전입니다. 세 프로그램을 같은 시각에 걸어도 하나씩 차례로 돕니다.\n"
+        "· 기본 시각은 미장 마감 뒤·국장 개장 전입니다. 두 프로그램을 같은 시각에 걸어도 하나씩 차례로 돕니다.\n"
         f"· 마지막 자동 스캔: {describe(last_result(app))}\n"
         f"· 기록 폴더: {auto_dir()}")).grid(row=2, column=0, columnspan=3, sticky="w", pady=(10, 6))
 
@@ -335,6 +290,10 @@ def open_dialog(root, app, log, before_save=None):
                     before_save()
                 wintask.register(app, hhmm, weekdays_only=var_days.get().startswith("평일"))
                 log(f"자동 스캔 등록: {var_days.get()} {hhmm} ({wintask.task_name(app)})")
+                if app == "earnings":                 # 통합 전 두 프로그램의 자동 스캔이 남아 있으면 겹치지 않게 지운다
+                    gone = wintask.unregister_legacy()
+                    if gone:
+                        log("예전 자동 스캔 작업 삭제: " + ", ".join(gone) + " (통합 프로그램 하나로 대체)")
             else:
                 wintask.unregister(app)
                 log("자동 스캔 해제")
