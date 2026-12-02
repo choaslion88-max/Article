@@ -452,6 +452,42 @@ def verdict(r: dict):
     return WATCH, "점수 미달"
 
 
+# ======================================================================
+# 매수 타이밍 — '무엇을 살지'(변곡점 판정)와 '언제 살지'(실적 모멘텀의 매수 구간 판정)를 합친다
+# ======================================================================
+BUY_NOW_ACTION = "🚀🟢 변곡점 · 지금 매수 구간"
+BUY_WAIT_ACTION = "🚀⏳ 변곡점 · 매수 구간 대기"
+
+
+def attach_timing(r: dict, df, bench_close=None, market=None, bounce_mode=None):
+    """실적 모멘텀의 timing() 결과를 t_ 접두어로 붙인다 (판정 칸 'verdict' 를 덮어쓰지 않게).
+    추세(주가>50일선>200일선)·단기 과열·실적 발표 급등/급락·매수 구간(돌파형 피벗 / 눌림목 50일선 지지)."""
+    import earnmom as em
+    if df is None or len(df) < 30:
+        r.update(t_verdict=em.WAIT, t_reason="가격 데이터 부족")
+        return r
+    x = dict(r)
+    if {"High", "Low"} <= set(df.columns) and len(df) > 15:
+        c, h, lo = (df[k].astype(float) for k in ("Close", "High", "Low"))
+        tr = pd.concat([h - lo, (h - c.shift()).abs(), (lo - c.shift()).abs()], axis=1).max(axis=1)
+        x["atr_pct"] = float(tr.iloc[-14:].mean() / c.iloc[-1])
+    t = em.timing(df, x, "US" if r.get("market") == "US" else "KR", bench_close, market, bounce_mode=bounce_mode)
+    entry, stop = t.get("timing_entry"), t.get("timing_stop")
+    r.update(t_verdict=t.get("verdict"), t_reason=t.get("verdict_reason"), t_method=t.get("method"),
+             t_zone_lo=t.get("zone_lo"), t_zone_hi=t.get("zone_hi"), t_entry=entry, t_stop=stop,
+             t_stop_pct=(stop / entry - 1) if not _m(stop) and not _m(entry) and entry > 0 else None,
+             t_cautions=t.get("cautions"), t_bounce=t.get("bounce_txt"))
+    return r
+
+
+def action_of(r: dict):
+    """최종 판단: 변곡점 후보 중 지금 매수 구간인지."""
+    import earnmom as em
+    if r.get("verdict") != BUY:
+        return "-"
+    return BUY_NOW_ACTION if r.get("t_verdict") == em.NOW_BUY else BUY_WAIT_ACTION
+
+
 def hold_checks(r: dict):
     w = []
     for tag, lab in (("fy1", "올해"), ("fy2", "내년")):
@@ -489,7 +525,8 @@ def _region(market) -> str:
 
 
 def run_scan(universe: list[dict], *, log=print, progress=None, prices=None, fetch_fn=None, top_n=40,
-             manual=None, discover=False, sec_ua=None, ai=None, today=None, collect_fn=None, markets=None):
+             manual=None, discover=False, sec_ua=None, ai=None, today=None, collect_fn=None, markets=None,
+             bench: dict | None = None, bounce_mode: str | None = None):
     """반환 (결과 DataFrame, prices). ai = {"key":..., "model":..., "max":..} 이면 상위 종목을 Claude로 추가 분석.
     markets: 화면에서 고른 시장 {"KR", "US"} — 이벤트 탐색·내 촉매 입력 종목도 이 시장만 넣는다 (None 이면 전부)."""
     import screener
@@ -617,6 +654,24 @@ def run_scan(universe: list[dict], *, log=print, progress=None, prices=None, fet
                     break
             if progress:
                 progress("AI", i, len(cand))
+    # 매수 타이밍 (실적 모멘텀과 같은 판정) — 촉매 조사 종목만
+    mk_dir = {}
+    for mk in ("KOSPI", "KOSDAQ", "US"):
+        b = (bench or {}).get(mk)
+        if b is not None:
+            try:
+                mk_dir[mk] = screener.market_direction(b, region=screener.region_of_index(mk))
+            except Exception:  # noqa: BLE001
+                pass
+    for r in todo:
+        b = (bench or {}).get("US" if r.get("market") == "US" else r.get("market"))
+        try:
+            attach_timing(r, prices.get(r["ticker"]), None if b is None else b["Close"], mk_dir.get(r.get("market")),
+                          bounce_mode)
+        except Exception as e:  # noqa: BLE001
+            r.update(t_verdict=None, t_reason=f"타이밍 계산 오류: {e}"[:80])
+    for r in rows:
+        r["action"] = action_of(r)
     for r in rows:
         r.pop("docs_for_ai", None)
         r["backlog_txt"] = backlog_text(r)
@@ -624,8 +679,9 @@ def run_scan(universe: list[dict], *, log=print, progress=None, prices=None, fet
     if not df.empty:
         df["investigated"] = df.get("investigated", pd.Series(False, index=df.index)).fillna(False).astype(bool)
         df["_o"] = df["verdict"].map({v: i for i, v in enumerate(VERDICT_ORDER)}).fillna(9)
-        df = df.sort_values(["investigated", "_o", "score"], ascending=[False, True, False],
-                            na_position="last").drop(columns="_o").reset_index(drop=True)
+        df["_a"] = (df["action"] != BUY_NOW_ACTION).astype(int) if "action" in df else 1
+        df = df.sort_values(["investigated", "_o", "_a", "score"], ascending=[False, True, True, False],
+                            na_position="last").drop(columns=["_o", "_a"]).reset_index(drop=True)
     nf = int(df["error"].notna().sum()) if "error" in df else 0
     if nf:
         log(f"⚠ 전망치를 받지 못한 {nf}종목은 정량 점수가 비어 있습니다 — 잠시 뒤 다시 스캔하세요")
@@ -668,7 +724,8 @@ def data_dir():
 
 SNAP_COLS = ["ticker", "name", "market", "price", "fy0_eps", "fy1_eps", "fy2_eps", "fy1_eps_90d", "fy2_eps_90d",
              "ttm_eps", "ntm_eps", "ntm_growth", "cum2", "ret_6m", "gap", "fair_value", "upside", "downside",
-             "fy2_rev90", "cat_points", "cat_types", "cat_when", "score", "verdict"]
+             "fy2_rev90", "cat_points", "cat_types", "cat_when", "score", "verdict", "ntm_chg30", "up30", "down30",
+             "t_verdict", "t_method", "t_entry", "t_stop", "action", "est_src"]
 
 
 def save_snapshot(res: pd.DataFrame, when: dt.datetime | None = None):
@@ -693,6 +750,12 @@ def record_picks(res: pd.DataFrame, top_n=20, when: dt.datetime | None = None):
     if picks.empty:
         return 0
     picks = picks.assign(stop=picks["review_line"], target1=picks["fair_value"].where(picks["fair_value"] > picks["price"]))
+    if "action" in inv:
+        now = inv[inv["action"] == BUY_NOW_ACTION]
+        if len(now):
+            now = now.assign(list="🚀🟢 변곡점+매수 구간", stop=now["t_stop"].where(now["t_stop"].notna(), now["review_line"]),
+                             target1=now["fair_value"].where(now["fair_value"] > now["price"]))
+            picks = pd.concat([picks, now])
     cols = [c for c in ("ticker", "name", "market", "price", "score", "list", "stop", "target1") if c in picks]
     rec = picks[cols].assign(date=when.strftime("%Y-%m-%d"))
     path = os.path.join(data_dir(), "picks.csv")

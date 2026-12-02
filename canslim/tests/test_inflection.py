@@ -264,3 +264,34 @@ def test_run_scan_respects_selected_markets(monkeypatch):
     assert not sec_called                                               # 미장 공시 검색 자체를 안 함
     assert set(seen) == {"005930.KS", "035420.KS"} and (res["market"] != "US").all()
     assert any("선택하지 않은 시장 1종목" in m for m in logs)
+
+
+
+# ---------------- 변곡점 + 매수 타이밍 ----------------
+def _trend_df(tail):
+    c = list(np.linspace(50, 100, 260)) + list(tail)
+    idx = pd.bdate_range(end="2026-11-27", periods=len(c))
+    c = np.asarray(c, float)
+    return pd.DataFrame({"Open": c * 1.002, "High": c * 1.005, "Low": c * 0.995, "Close": c, "Volume": 1e6}, index=idx)
+
+
+def test_attach_timing_and_action(monkeypatch, tmp_path):
+    import earnmom as em
+    buy = {"ticker": "X", "market": "US", "verdict": ei.BUY, "fy2_eps": 6.0, "fy2_eps_90d": 5.5}
+    r = ei.attach_timing(dict(buy), _trend_df(np.linspace(100, 98, 8)))        # 상승 추세 중 50일선 근처
+    assert r["t_verdict"] == em.NOW_BUY and r["t_method"].startswith("눌림목형") and r["t_stop_pct"] < 0
+    assert r["verdict"] == ei.BUY                                             # 변곡점 판정은 그대로
+    assert ei.action_of(r) == ei.BUY_NOW_ACTION
+    r2 = ei.attach_timing(dict(buy), _trend_df(np.linspace(100, 70, 40)))     # 무너지는 중
+    assert r2["t_verdict"] == em.WAIT and ei.action_of(r2) == ei.BUY_WAIT_ACTION and r2["t_reason"]
+    assert ei.action_of({**r, "verdict": ei.PRICED}) == "-"                  # 후보가 아니면 최종 판단 없음
+    assert ei.attach_timing(dict(buy), None)["t_verdict"] == em.WAIT
+    # 추적: '변곡점+매수 구간'은 따로, 손절은 차트 손절가
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    res = pd.DataFrame([{**r, "name": "X", "price": 98.0, "score": 70, "investigated": True, "review_line": 73.5,
+                         "fair_value": 130.0, "action": ei.BUY_NOW_ACTION}])
+    ei.record_picks(res, when=dt.datetime(2026, 12, 2))
+    p = ei.load_picks()
+    row = p[p["list"] == "🚀🟢 변곡점+매수 구간"].iloc[0]
+    assert abs(row["stop"] - r["t_stop"]) < 1e-9 and row["target1"] == 130.0
+    assert set(p["list"]) >= {ei.BUY, "🚀🟢 변곡점+매수 구간"}

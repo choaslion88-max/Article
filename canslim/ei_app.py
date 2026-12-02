@@ -28,7 +28,10 @@ FONT = ("Malgun Gothic", 10) if IS_WIN else ("TkDefaultFont", 10)
 
 CAND_COLS = [
     ("rank", "순위", 45), ("market", "시장", 65), ("code", "코드", 80), ("name", "종목명", 170), ("price", "현재가", 90),
-    ("verdict", "판정", 165), ("score", "총점", 55), ("score_detail", "점수 내역", 330),
+    ("action", "최종 판단", 215), ("verdict", "판정", 165), ("score", "총점", 55),
+    ("t_reason", "매수 타이밍 사유", 330), ("t_method", "매수 방식", 130), ("t_zone_txt", "매수 구간", 150),
+    ("t_stop", "손절가(차트)", 95), ("t_stop_pct", "손절폭", 65), ("t_cautions", "타이밍 주의", 220),
+    ("t_bounce", "50일선 지지·반등", 220), ("score_detail", "점수 내역", 330),
     ("cat_summary", "핵심 촉매 (유형·시점·근거)", 460), ("cat_when", "촉매 시점", 150), ("cat_types", "촉매 유형", 220),
     ("ntm_txt", "향후 4분기 EPS", 110), ("cum2_txt", "작년→내년 EPS", 110), ("ret_6m", "6개월 주가", 85),
     ("gap", "괴리(이익-주가)", 110), ("fair_value", "적정가치", 95), ("upside", "상승 여력", 80),
@@ -66,12 +69,13 @@ TRK_DET_COLS = [
     ("같은기간 지수", "같은 기간 지수", 110), ("초과수익", "초과수익", 85), ("손절가", "재검토선", 90),
     ("1차 매도가", "적정가치", 90), ("손절·매도 결과", "결과 (선정 후 먼저 닿은 쪽)", 230),
 ]
-PCT = {"ret_6m", "gap", "upside", "downside", "fy2_rev90", "fy1_rev90", "수익률", "같은 기간 지수", "초과수익",
+PCT = {"ret_6m", "gap", "upside", "downside", "fy2_rev90", "fy1_rev90", "t_stop_pct", "수익률", "같은 기간 지수", "초과수익",
        "평균수익률", "같은기간지수", "평균초과수익", "지수초과비율"}
-PRICE = {"price", "fair_value", "bear_value", "review_line", "선정가", "현재가", "손절가", "1차 매도가"}
+PRICE = {"price", "fair_value", "bear_value", "review_line", "t_stop", "선정가", "현재가", "손절가", "1차 매도가"}
 WRAP = {"name", "score_detail", "cat_summary", "cat_types", "backlog_txt", "notes", "cat_neg", "hold_check",
         "verdict_reason", "ai_summary", "discovered_by", "sector", "industry", "text", "event", "note", "error",
-        "목록", "손절·매도 결과", "fair_pe_basis", "trend_txt", "cat_when", "timing", "verdict"}
+        "목록", "손절·매도 결과", "fair_pe_basis", "trend_txt", "cat_when", "timing", "verdict", "action",
+        "t_reason", "t_cautions", "t_bounce", "t_method"}
 
 
 def _nan(v):
@@ -105,6 +109,14 @@ def enrich(df: pd.DataFrame):
         return df
     df = df.copy()
     recs = df.to_dict("records")
+
+    def zone(r):
+        lo, hi = r.get("t_zone_lo"), r.get("t_zone_hi")
+        if _nan(lo) or _nan(hi):
+            return "-"
+        f = (lambda v: f"{v:,.0f}") if (r.get("market") != "US" and lo >= 1000) else (lambda v: f"{v:,.2f}")
+        return f"{f(lo)} ~ {f(hi)}"
+    df["t_zone_txt"] = [zone(r) for r in recs]
 
     def ntm(r):
         if r.get("turnaround"):
@@ -211,7 +223,7 @@ class App(tk.Tk):
         self.nb.add(self.t_cand.master, text="  🚀 변곡점 후보 (촉매 조사 종목)  ")
         ttk.Label(self.t_cand.master, foreground="#555", padding=(4, 2), text=(
             "총점(100) = 촉매 30 · 미래 이익 25 · 선반영 여부 25 · 전망치 변화 10 · 실현 가능성 10 | "
-            "🚀 = 총점 60↑ & 촉매 12↑ & 미래이익 12↑ & 선반영 10↑ & 현재가 < 적정가치 & 전망치 꺾이지 않음 · 💡 = 촉매는 있는데 전망치엔 아직 안 잡힘 · "
+            "🚀 = 총점 60↑ & 촉매 12↑ & 미래이익 12↑ & 선반영 10↑ & 현재가 < 적정가치 & 전망치 꺾이지 않음 (🟢 = 그중 지금 매수 구간) · 💡 = 촉매는 있는데 전망치엔 아직 안 잡힘 · "
             "🔎 = 숫자는 변곡점인데 촉매 미확인 · ⚠ = 주가가 이미 반영 | 더블클릭 = 상세, 오른쪽 클릭 = 메뉴")).grid(
             row=2, column=0, columnspan=2, sticky="w")
         self.t_ev = self._tree(self.nb, EV_COLS, ev=True)
@@ -312,6 +324,7 @@ class App(tk.Tk):
         frame.rowconfigure(0, weight=1)
         frame.columnconfigure(0, weight=1)
         tree.tag_configure("buy", background="#c8f7c5", font=(FONT[0], 10, "bold"))
+        tree.tag_configure("buynow", background="#9fe6a0", font=(FONT[0], 10, "bold"))
         tree.tag_configure("idea", background="#fff3c4")
         tree.tag_configure("check", background="#e8f1fb")
         tree.tag_configure("priced", background="#fdebd0")
@@ -345,6 +358,8 @@ class App(tk.Tk):
     @staticmethod
     def _tag(r):
         v = r.get("verdict")
+        if r.get("action") == ei.BUY_NOW_ACTION:
+            return "buynow"
         return {ei.BUY: "buy", ei.IDEA: "idea", ei.CHECK: "check", ei.PRICED: "priced", ei.FAILED: "failed", ei.DOWNREV: "downrev"}.get(v, "")
 
     def _fill(self, tree, df, rank=False, tagfn=None):
@@ -634,7 +649,8 @@ class App(tk.Tk):
             self.bench = {k: bidx.get(v) for k, v in universe.BENCHMARKS.items()}
             res, prices = ei.run_scan(uni, log=log, progress=prog, top_n=o["top_n"], discover=o["discover"],
                                       sec_ua=o["sec_ua"], ai=o["ai"],
-                                      markets={m for m, on in (("KR", o["kr"]), ("US", o["us"])) if on})
+                                      markets={m for m, on in (("KR", o["kr"]), ("US", o["us"])) if on},
+                                      bench=self.bench)
             self.prices = prices
             self.health = health.check("inflection", uni, prices, res, self.bench)
             for w in self.health:
@@ -673,17 +689,23 @@ class App(tk.Tk):
         ni = int((inv["verdict"] == ei.IDEA).sum()) if not inv.empty else 0
         nf = int(df["error"].notna().sum()) if "error" in df else 0
         hw = getattr(self, "health", [])
-        self._idle(f"완료: 🚀 {nb} · 💡 {ni} / 촉매 조사 {len(inv)}" + (f" / ⚠ 조회 실패 {nf}" if nf else "")
+        nnow = int((inv["action"] == ei.BUY_NOW_ACTION).sum()) if not inv.empty and "action" in inv else 0
+        self._idle(f"완료: 🚀 {nb}(🟢 {nnow}) · 💡 {ni} / 촉매 조사 {len(inv)}" + (f" / ⚠ 조회 실패 {nf}" if nf else "")
                    + (f" / ⚠ 데이터 경고 {len(hw)}" if hw else ""))
         self.nb.select(0)
         msg = ((health.text(hw) + "\n\n") if hw else "") + \
-            f"촉매 조사 {len(inv)}종목 중  🚀 변곡점 후보 {nb}종목 · 💡 촉매 있음·전망 미반영 {ni}종목"
-        for v in (ei.BUY, ei.IDEA):
-            sub = inv[inv["verdict"] == v].head(10) if not inv.empty else inv
+            f"촉매 조사 {len(inv)}종목 중  🚀 변곡점 후보 {nb}종목 (그중 🟢 지금 매수 구간 {nnow}) · 💡 촉매 있음·전망 미반영 {ni}종목"
+        for v, label in ((ei.BUY_NOW_ACTION, None), (ei.BUY_WAIT_ACTION, None), (ei.IDEA, ei.IDEA)):
+            if inv.empty:
+                continue
+            sub = (inv[inv["action"] == v] if label is None and "action" in inv else inv[inv["verdict"] == v]).head(10)
             if len(sub):
                 msg += f"\n\n{v}\n" + "\n".join(
                     f"• [{r['market']}] {r['name']} ({r['code']}) 총점 {r['score']:.0f} · 향후4분기 {r['ntm_txt']} · "
-                    f"6개월 주가 {fmt('ret_6m', r)} · 여력 {fmt('upside', r)}\n    {str(r.get('cat_summary'))[:110]}"
+                    f"여력 {fmt('upside', r)}"
+                    + (f" · 매수 구간 {r.get('t_zone_txt')} · 손절 {fmt('t_stop', r)}" if v == ei.BUY_NOW_ACTION else
+                       (f"\n    대기 사유: {str(r.get('t_reason'))[:90]}" if v == ei.BUY_WAIT_ACTION else ""))
+                    + f"\n    {str(r.get('cat_summary'))[:110]}"
                     for r in sub.to_dict("records"))
         if nf:
             msg += f"\n\n⚠ Yahoo 요청 제한 등으로 전망치를 받지 못한 종목 {nf}개 — 몇 분 뒤 다시 스캔하면 대부분 해결됩니다."
@@ -803,6 +825,16 @@ CAN SLIM(이미 오르기 시작한 성장주)·실적 모멘텀(전망치가 �
  🔎 촉매 확인 필요      : 숫자는 변곡점인데 공시·리포트에서 구체적 촉매를 못 찾음
  ⚠ 선반영 큼           : 이익 증가는 예상되지만 주가가 이미 많이 오름
  · 관찰 / － 전망치 없음
+
+[🟢 최종 판단 — 무엇을 살지(변곡점) + 언제 살지(매수 구간)]
+ 🚀🟢 변곡점 · 지금 매수 구간 : 변곡점 후보이면서 실적 모멘텀 스크리너와 같은 매수 타이밍 조건을 모두 충족
+   ① 추세: 주가 > 50일선 > 200일선  ② 단기 과열 아님(10일 +15%↓, 20일선 +10%↓)
+   ③ 실적 발표(추정) 급등 직후·거래량 동반 급락 직후 아님
+   ④ 매수 구간: 돌파형 = 베이스 피벗 거래량 동반 돌파 후 피벗~+5% / 눌림목형 = 50일선~+5% + 50일선 지지 유지
+ 🚀⏳ 변곡점 · 매수 구간 대기 : 후보이지만 지금은 매수 자리가 아님 — '매수 타이밍 사유'와 '매수 구간'(앞으로 살 자리) 참고
+ 손절가(차트) = 지지선(피벗·50일선) -3%, 단 매수가 대비 최대 -10% · 1차 매도 = 적정가치 · 재검토선(-25%)은 투자 논리 점검선
+ ※ 매수 타이밍 조건은 실적 모멘텀 스크리너의 백테스트에서 평균 수익을 높이지는 못했고 손절만 줄였습니다(EARNINGS_MOMENTUM.md).
+   📈 추적 탭에서 '🚀 변곡점 후보'와 '🚀🟢 변곡점+매수 구간'의 성과를 따로 비교하세요.
 
 [2단계 계산]
  1단계: 전체 종목의 정량 점수(66점: 미래 이익·선반영·전망 변화·매출·재무)

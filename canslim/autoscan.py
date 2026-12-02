@@ -179,12 +179,14 @@ def run_inflection(log):
     ai = {"on": bool(cfg.get("ai_on")), "key": cfg.get("ai_key"), "model": cfg.get("ai_model"), "max": cfg.get("ai_max")}
     res, prices = ei.run_scan(uni, log=log, top_n=int(cfg.get("top_n") or 40), discover=bool(cfg.get("discover")),
                               sec_ua=cfg.get("sec_ua"), ai=ai,
-                              markets={m for m, on in (("KR", cfg.get("kr")), ("US", cfg.get("us"))) if on})
+                              markets={m for m, on in (("KR", cfg.get("kr")), ("US", cfg.get("us"))) if on}, bench=bench)
     warns = health.check("inflection", uni, prices, res, bench)
     ei.save_snapshot(res)
     n = ei.record_picks(res)
     v = res["verdict"] if not res.empty else pd.Series(dtype=str)
-    return {"변곡점 후보": int((v == ei.BUY).sum()), "촉매 있음·전망 미반영": int((v == ei.IDEA).sum()),
+    a = res["action"] if "action" in res else pd.Series(dtype=str)
+    return {"변곡점 후보": int((v == ei.BUY).sum()), "그중 지금 매수 구간": int((a == ei.BUY_NOW_ACTION).sum()),
+            "촉매 있음·전망 미반영": int((v == ei.IDEA).sum()),
             "추적 기록": n}, warns
 
 
