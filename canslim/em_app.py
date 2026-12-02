@@ -13,6 +13,7 @@ from tkinter import ttk, messagebox
 import pandas as pd
 
 import earnmom as em
+import quality
 import screener
 import uitable
 import universe
@@ -32,13 +33,15 @@ TIMING = [
 NOW_COLS = [
     ("grade", "등급", 50), ("market", "시장", 65), ("code", "코드", 80), ("name", "종목명", 170), ("price", "현재가", 90),
     ("aaii_mark", "AAII", 60), ("score", "모멘텀 점수", 85), ("grade_reason", "등급 사유", 300),
+    ("risk_txt", "⚠ 위험 점검", 340), ("earn_txt", "다음 실적 발표", 135),
     ("overlap_txt", "업종 중복·상관", 280), ("data_txt", "전망치 데이터 검증", 260),
     *TIMING, *VAL, ("fy1_rev30", "올해 전망 30일", 100), ("fy2_rev30", "내년 전망 30일", 100), ("updown", "30일 상향/하향", 105),
     ("rs", "RS", 45), ("peg", "PEG(예상)", 75), ("industry_txt", "업종", 180),
 ]
 AAII_COLS = [
     ("market", "시장", 65), ("code", "코드", 80), ("name", "종목명", 170), ("price", "현재가", 90),
-    ("grade", "등급", 50), ("score", "모멘텀 점수", 85), ("data_txt", "전망치 데이터 검증", 260), *TIMING,
+    ("grade", "등급", 50), ("score", "모멘텀 점수", 85), ("risk_txt", "⚠ 위험 점검", 340),
+    ("data_txt", "전망치 데이터 검증", 260), *TIMING,
     ("trend_txt", "주가 추세", 150), ("fy1_rev30", "올해 EPS 전망 30일 변화", 150), ("fy2_rev30", "내년 EPS 전망 30일 변화", 150),
     ("fy_txt", "회계연도 검증", 200), ("analysts_txt", "애널리스트(올해/내년)", 130), ("updown", "30일 상향/하향", 105),
     ("surprise_last", "최근 서프라이즈", 105), ("q_growth", "분기EPS%", 80), ("rs", "RS", 45), *VAL,
@@ -48,7 +51,8 @@ AAII_COLS = [
 RANK_COLS = [
     ("rank", "순위", 45), ("market", "시장", 65), ("code", "코드", 80), ("name", "종목명", 170),
     ("price", "현재가", 90), ("grade", "등급", 50), ("score", "모멘텀 점수", 85), *TIMING, ("score_detail", "점수 내역", 330),
-    ("aaii_txt", "AAII 5% 조건", 220), ("data_txt", "전망치 데이터 검증", 260), ("trend_txt", "주가 추세", 150),
+    ("aaii_txt", "AAII 5% 조건", 220), ("risk_txt", "⚠ 위험 점검", 340), ("data_txt", "전망치 데이터 검증", 260),
+    ("trend_txt", "주가 추세", 150),
     ("fy1_rev30", "올해 전망 30일", 100), ("fy2_rev30", "내년 전망 30일", 100),
     ("analysts_txt", "애널리스트(올해/내년)", 130), ("updown", "30일 상향/하향", 105),
     ("surprise_last", "최근 서프라이즈", 105), ("surprise_beats", "4분기 상회", 75), ("q_growth", "분기EPS%", 80),
@@ -62,6 +66,8 @@ ALL_COLS = [
     ("trend_txt", "주가 추세", 150), ("rs", "RS", 45), ("above_200", "200일선 위", 80),
     ("aaii_fail", "탈락 사유", 380), ("fy1_rev30", "올해 전망 30일", 100), ("fy2_rev30", "내년 전망 30일", 100),
     ("analysts_txt", "애널리스트(올해/내년)", 130), ("updown", "30일 상향/하향(원자료)", 140), ("error", "조회 오류", 200),
+    ("risk_txt", "⚠ 위험 점검", 420), ("earn_txt", "다음 실적 발표", 135), ("shares_txt", "주식 수(1년)", 90),
+    ("cash_txt", "영업현금÷순이익", 115), ("value_txt", "거래대금(50일 평균)", 130), ("group_txt", "업종 RS", 70),
 ]
 VAL_COLS = [
     ("시점", "검증 시점", 80), ("시장", "시장", 55), ("그룹", "그룹 (그 시점에 알 수 있던 정보로 분류)", 290),
@@ -179,6 +185,11 @@ def enrich(df: pd.DataFrame):
         b = b if isinstance(b, str) and b else None
         return " / ".join(x for x in (b, a) if x) or "-"
     df["industry_txt"] = [ind(r) for r in recs]
+    disp = [quality.display(r) for r in recs]                 # 위험 점검 관련 짧은 문구
+    for k in ("earn_txt", "shares_txt", "cash_txt", "value_txt", "group_txt"):
+        df[k] = [d[k] for d in disp]
+    if "risk_txt" not in df:
+        df["risk_txt"] = "-"
     if "code" not in df:
         df["code"] = df["ticker"]
     return df
@@ -312,7 +323,7 @@ class MomentumPanel(ttk.Frame):
             anchor = "w" if key in ("name", "score_detail", "aaii_txt", "aaii_fail", "그룹", "sector", "error",
                                     "trend_txt", "sell_watch", "손절·매도 결과", "verdict_reason", "cautions",
                                     "zone_note", "spike_txt", "src", "grade_reason", "overlap_txt", "data_txt",
-                                    "fy_txt", "bounce_txt", "industry_txt", "구분", "목록") else "center"
+                                    "fy_txt", "bounce_txt", "industry_txt", "구분", "목록", "risk_txt") else "center"
             tree.column(key, width=w, minwidth=40, anchor=anchor, stretch=False)
         ys = ttk.Scrollbar(frame, orient="vertical", command=tree.yview)
         xs = ttk.Scrollbar(frame, orient="horizontal", command=tree.xview)

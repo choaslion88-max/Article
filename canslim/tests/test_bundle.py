@@ -125,7 +125,7 @@ def test_auth_hiccup_retry_and_rate_limit(monkeypatch):
         raise AssertionError("should fail")
     except RuntimeError as e:
         assert "요청 제한" in str(e)
-    assert ydata._state["strikes"] >= 1 and dc.load("yahoo_bundle", "BUSY") is None   # 실패는 저장하지 않음
+    assert ydata._state["strikes"] >= 1 and dc.load("yahoo_bundle", f"BUSY@{ydata.BUNDLE_VER}") is None   # 실패는 저장하지 않음
 
 
 def test_missing_trend_with_coverage_is_refetched_once(monkeypatch):
@@ -193,3 +193,22 @@ def test_statements_empty_is_remembered_for_a_day(monkeypatch):
     monkeypatch.setitem(sys.modules, "yfinance", types.SimpleNamespace(Ticker=Ticker))
     assert ydata.q_income("FI").empty and ydata.a_income("FI").empty and ydata.q_income("FI").empty
     assert len(calls) == 1                                             # 없는 종목을 매번 다시 묻지 않음
+
+
+def test_cache_key_carries_version(monkeypatch):
+    """모듈·항목을 늘려 버전을 올리면 예전 저장분을 쓰지 않고 다시 받는다 (실데이터에서 예전 저장분이 재사용되던 문제)."""
+    calls = []
+    monkeypatch.setattr(ydata, "_fetch_bundle", lambda lz: calls.append(lz.ticker) or {"ver": ydata.BUNDLE_VER, "tv": {}, "info": {}, "hist": None})
+    ydata.bundle("AAA")
+    ydata.bundle("AAA")
+    assert calls == ["AAA"]                                    # 같은 버전이면 저장분 재사용
+    monkeypatch.setattr(ydata, "BUNDLE_VER", ydata.BUNDLE_VER + 1)
+    ydata.bundle("AAA")
+    assert calls == ["AAA", "AAA"]                             # 버전이 오르면 다시 받음
+    n = []
+    monkeypatch.setattr(ydata, "_stmt_request", lambda lz: n.append(1) or {"q": pd.DataFrame({"a": [1]}), "a": pd.DataFrame(), "ver": 0})
+    ydata.statements("AAA")
+    monkeypatch.setattr(ydata, "STMT_VER", ydata.STMT_VER + 1)
+    ydata.statements("AAA")
+    assert len(n) == 2
+

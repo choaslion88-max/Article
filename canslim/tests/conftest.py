@@ -19,5 +19,8 @@ def _isolated_cache(monkeypatch, tmp_path):
     monkeypatch.setattr(ydata, "COOLDOWNS", (0,))
     monkeypatch.setattr(ydata, "_supported", None)        # 테스트마다 가짜 yfinance 가 달라서 매번 다시 판단
     ydata.reset_limiter()
+    # 위험 점검의 국장 후보 2단계(DART 공시·네이버 수급)는 네트워크를 쓰므로 기본으로 끈다
+    import quality
+    monkeypatch.setattr(quality, "stage2_kr", lambda r, today=None: {"rk_s2": True})
     yield
     ydata.reset_limiter()

@@ -20,11 +20,15 @@ import datacache
 import earnmom as em
 import health
 import inflection as ei
+import quality
 
 BOTH_NOW = "⭐ 둘 다 충족 · 지금 매수 구간"
+BOTH_RISK = "⭐ 둘 다 충족 · ⚠ 위험 신호 확인"       # 매수 구간이지만 매수 보류 사유(위험 점검)가 있음
 BOTH_WAIT = "⭐ 둘 다 충족 · 매수 구간 대기"
+BOTH = (BOTH_NOW, BOTH_RISK, BOTH_WAIT)
 INF_NOW = "🚀🟢 변곡점 · 지금 매수 구간"
 MOM_NOW = "📊🟢 모멘텀 등급 {g} · 지금 매수 구간"
+INF_RISK = "🚀⚠ 변곡점 · 위험 신호 확인"
 INF_WAIT = "🚀⏳ 변곡점 · 매수 구간 대기"
 MOM_WAIT = "📊 모멘텀 후보 (등급 {g})"
 IDEA = "💡 촉매 있음 · 전망 미반영"
@@ -74,22 +78,26 @@ def combine(em_res: pd.DataFrame, ei_res: pd.DataFrame):
         iv = _get(b, "verdict")
         inf_buy = iv == ei.BUY
         tm = _timing(a, b)
-        now = tm["timing"] == em.NOW_BUY
+        src = a if a is not None else b
+        zone = tm["timing"] == em.NOW_BUY                    # 차트로는 매수 구간
+        risk = quality.blocked(src)                          # 위험 점검의 매수 보류 사유
+        now = zone and not risk
         if inf_buy and mom_ok:
-            combo, order = (BOTH_NOW, 0) if now else (BOTH_WAIT, 1)
+            combo, order = (BOTH_NOW, 0) if now else (BOTH_RISK, 1) if zone else (BOTH_WAIT, 2)
         elif inf_buy and now:
-            combo, order = INF_NOW, 2
-        elif grade in ("S", "A", "B"):
-            combo, order = MOM_NOW.format(g=grade), 3
+            combo, order = INF_NOW, 3
+        elif grade in ("S", "A", "B"):                       # 등급 S·A·B 는 위험 신호가 없을 때만 나온다
+            combo, order = MOM_NOW.format(g=grade), 4
+        elif inf_buy and zone:
+            combo, order = INF_RISK, 5
         elif inf_buy:
-            combo, order = INF_WAIT, 4
+            combo, order = INF_WAIT, 6
         elif grade in ("C", "대기"):
-            combo, order = MOM_WAIT.format(g=grade), 5
+            combo, order = MOM_WAIT.format(g=grade), 7
         elif iv == ei.IDEA:
-            combo, order = IDEA, 6
+            combo, order = IDEA, 8
         else:
             continue
-        src = a if a is not None else b
         rows.append({
             "ticker": t, "code": _get(src, "code", t), "name": _get(src, "name", t), "market": _get(src, "market"),
             "price": _get(src, "price"), "combo": combo, "_o": order,
@@ -102,6 +110,8 @@ def combine(em_res: pd.DataFrame, ei_res: pd.DataFrame):
             "fy2_rev30": _get(a, "fy2_rev30"), "grade_reason": _get(a, "grade_reason", "-"),
             "data_txt": _get(a, "data_txt", "-"), "rs": _get(a, "rs"),
             **tm,                                                    # 매수 타이밍 (같은 판정)
+            "risk_txt": _get(src, "risk_txt", "-"), "risk_block": _get(src, "risk_block", ""),
+            "earn_date": _get(src, "rk_earn_date"), "days_to_earn": _get(src, "days_to_earn"),
             "review_line": _get(b, "review_line"),
             "sector": _get(src, "sector"), "industry": _get(src, "industry"),
         })
@@ -117,7 +127,7 @@ def record_combo_picks(combo: pd.DataFrame, when: dt.datetime | None = None):
     when = when or dt.datetime.now()
     if combo is None or combo.empty:
         return 0
-    sub = combo[combo["combo"].isin([BOTH_NOW, BOTH_WAIT])]
+    sub = combo[combo["combo"].isin(BOTH)]
     if sub.empty:
         return 0
     rec = pd.DataFrame({
@@ -132,21 +142,31 @@ def record_combo_picks(combo: pd.DataFrame, when: dt.datetime | None = None):
     return len(rec)
 
 
+def _shared(em_res):
+    """모멘텀 결과에서 변곡점 쪽 위험 점검에 넘길 값 (업종 강도)."""
+    if em_res is None or em_res.empty or "group_rs" not in em_res:
+        return {}
+    return {r["ticker"]: {"group_rs": r.get("group_rs"), "group_n": r.get("group_n")}
+            for r in em_res[["ticker", "group_rs", "group_n"]].to_dict("records") if not _m(r.get("group_rs"))}
+
+
 def run(universe: list[dict], *, aaii=None, trend=None, top=30, bounce_mode=None, top_n=40, discover=False,
         sec_ua=None, ai=None, manual=None, markets=None, bench=None, log=print, progress=None, prices=None,
-        fetch_em=None, fetch_ei=None, collect_fn=None, today=None):
+        fetch_em=None, fetch_ei=None, collect_fn=None, today=None, stage2_fn=None):
     """반환 (모멘텀 결과, 변곡점 결과, prices, 종합 표).
     모멘텀을 먼저 돌려 기본 종목의 가격·전망치를 받고, 변곡점은 그 데이터를 재사용하면서
     이벤트 탐색·내 촉매로 추가된 종목만 더 받는다."""
     with datacache.session():
         log("===== 1/2 실적 모멘텀 (AAII·점수·등급) =====")
         em_res, prices = em.run_scan(universe, aaii=aaii, trend=trend, log=log, progress=progress, prices=prices,
-                                     fetch_fn=fetch_em, bench=bench, top_n=top, bounce_mode=bounce_mode)
+                                     fetch_fn=fetch_em, bench=bench, top_n=top, bounce_mode=bounce_mode,
+                                     stage2_fn=stage2_fn, today=today)
         log("===== 2/2 실적 변곡점 (미래 이익·촉매) — 받아 둔 가격·전망치 재사용 =====")
         ei_res, prices = ei.run_scan(universe, log=log, progress=progress, prices=prices, fetch_fn=fetch_ei,
                                      top_n=top_n, manual=manual, discover=discover, sec_ua=sec_ua, ai=ai, today=today,
                                      collect_fn=collect_fn, markets=markets, bench=bench, bounce_mode=bounce_mode,
-                                     price_period=em.PRICE_PERIOD, fill_prices=True)
+                                     price_period=em.PRICE_PERIOD, fill_prices=True, shared=_shared(em_res),
+                                     stage2_fn=stage2_fn)
     return em_res, ei_res, prices, combine(em_res, ei_res)
 
 
@@ -201,6 +221,9 @@ def scan_all(ce: dict, ci: dict, log=print, progress=None):
         top_n=int(ci.get("top_n") or 40), discover=bool(ci.get("discover")), sec_ua=o["sec_ua"], ai=o["ai"],
         markets={m for m, on in (("KR", ci.get("kr")), ("US", ci.get("us"))) if on}, bench=bench, log=log,
         progress=progress)
+    ml = market_line(em_res)
+    if ml:
+        log("시장 국면 — " + ml)
     warns = health.check("earnings", uni, prices, em_res, bench)
     for w in warns:
         log("⚠ " + w)
@@ -209,8 +232,42 @@ def scan_all(ce: dict, ci: dict, log=print, progress=None):
     n = em.record_picks(em_res, top_n=top) + ei.record_picks(ei_res) + record_combo_picks(combo)
     log(f"스냅샷 저장: {s1} · {s2}")
     log(f"추적 목록에 {n}건 기록 (모멘텀 전략 ①~⑤ · 변곡점 🚀/💡 · ⭐ 둘 다 충족)")
-    return {"em": em_res, "ei": ei_res, "prices": prices, "bench": bench, "combo": combo, "val": val,
-            "warnings": warns, "universe": uni, "top": top}
+    out = {"em": em_res, "ei": ei_res, "prices": prices, "bench": bench, "combo": combo, "val": val,
+           "warnings": warns, "universe": uni, "top": top}
+    check_holdings(out, ce, ci, log)
+    return out
+
+
+def check_holdings(out: dict, ce: dict, ci: dict, log=print, items=None, lookup_fn=None):
+    """💼 보유 종목 점검. 스캔 범위 밖의 보유 종목은 그 종목만 따로 조회해 결과에 넣는다(추적 목록에는 기록하지 않음)."""
+    import holdings
+    items = holdings.load() if items is None else items
+    if not items:
+        out["holdings"] = pd.DataFrame()
+        return out["holdings"]
+    have = set()
+    for k in ("em", "ei"):
+        if out.get(k) is not None and not out[k].empty:
+            have |= set(out[k]["ticker"])
+    for st in holdings.stocks(items):
+        if st["ticker"] in have:
+            continue
+        log(f"💼 보유 종목 {st['name']} ({st['ticker']}) — 스캔 범위 밖이라 따로 조회합니다")
+        try:
+            patch, msg = (lookup_fn or lookup)(st, out, ce, ci, log=log)
+        except Exception as e:  # noqa: BLE001
+            log(f"  조회 실패: {e}")
+            continue
+        if patch:
+            out.update(patch)
+        else:
+            log("  " + msg)
+    out["holdings"] = holdings.evaluate(items, out)
+    df = out["holdings"]
+    log(holdings.summary(df))
+    for r in df[df["status"].isin([holdings.SELL, holdings.WATCH])].to_dict("records"):
+        log(f"  {r['status']} {r['name']} ({r['ticker']}): {r['alerts']}")
+    return df
 
 
 def summary(out: dict):
@@ -220,10 +277,37 @@ def summary(out: dict):
     g = em_res["grade"].value_counts() if not em_res.empty and "grade" in em_res else pd.Series(dtype=int)
     v = ei_res["verdict"] if not ei_res.empty else pd.Series(dtype=str)
     a = ei_res["action"] if "action" in ei_res else pd.Series(dtype=str)
-    return {"둘 다 충족": int(c.isin([BOTH_NOW, BOTH_WAIT]).sum()), "그중 지금 매수 구간": int((c == BOTH_NOW).sum()),
+    return {"둘 다 충족": int(c.isin(BOTH).sum()), "그중 지금 매수 구간": int((c == BOTH_NOW).sum()),
             "변곡점 후보": int((v == ei.BUY).sum()), "변곡점 🟢": int((a == ei.BUY_NOW_ACTION).sum()),
             "모멘텀 등급": " ".join(f"{k}{int(g.get(k, 0))}" for k in ("S", "A", "B", "C", "대기")),
-            "AAII 충족": int(em_res["aaii_pass"].sum()) if not em_res.empty else 0}
+            "AAII 충족": int(em_res["aaii_pass"].sum()) if not em_res.empty else 0,
+            **_hold_summary(out.get("holdings"))}
+
+
+def market_line(em_res) -> str:
+    """시장별 국면 한 줄 — 'KOSPI 반등 시도 5일째(신규 매수 보류) · KOSDAQ 상승 전환 확인 · 미장 조정/혼조(주의)'."""
+    if em_res is None or em_res.empty or "market_state" not in em_res:
+        return ""
+    parts = []
+    for mk, lab in (("KOSPI", "KOSPI"), ("KOSDAQ", "KOSDAQ"), ("US", "미장")):
+        sub = em_res[em_res["market"] == mk]
+        st = next((x for x in sub["market_state"] if isinstance(x, str) and x), None) if len(sub) else None
+        if not st:
+            continue
+        keys = next((k for k in sub["risk_keys"] if isinstance(k, str)), "") if "risk_keys" in sub else ""
+        note = "(신규 매수 보류)" if "market_down" in keys else "(주의)" if "market_weak" in keys else ""
+        parts.append(f"{lab} {st}{note}")
+    return " · ".join(parts)
+
+
+def _hold_summary(df):
+    if df is None or df.empty:
+        return {}
+    import holdings
+    c = df["status"].value_counts()
+    red = df[df["status"] == holdings.SELL]
+    return {"보유 종목": f"{len(df)}종목 (🔴 매도 검토 {int(c.get(holdings.SELL, 0))} · 🟡 주의 {int(c.get(holdings.WATCH, 0))})",
+            **({"🔴 매도 검토": ", ".join(str(x) for x in red["name"].head(8))} if len(red) else {})}
 
 
 # ======================================================================
@@ -380,6 +464,21 @@ def card(ticker: str, out: dict):
                   + (f" ({_get(a, 'rs_note')})" if _get(a, "rs_note") else ""), None))
         L.append((f"   전망치 데이터 검증: {_get(a, 'data_txt', '-')}", None))
     L.append(("", None))
+    # 위험 점검
+    L.append(("⚠ 위험 점검 (사면 안 되는 이유)", "h"))
+    for key, mark, tag in (("risk_block", "⛔ 매수 보류", "warn"), ("risk_warn", "△ 주의", None), ("risk_good", "✚ 긍정", None)):
+        v = _get(src, key)
+        if isinstance(v, str) and v:
+            for part in v.split("; "):
+                L.append((f"   {mark}: {part}", tag))
+    if not any(isinstance(_get(src, k), str) and _get(src, k) for k in ("risk_block", "risk_warn", "risk_good")):
+        L.append(("   ✔ 특이사항 없음" if _get(src, "risk_txt") else "   (점검 자료 없음)", None))
+    ed = _get(src, "rk_earn_date")
+    extra = [f"다음 실적 발표 {ed}{'(추정)' if _get(src, 'rk_earn_est') is True else ''}" if ed else "",
+             f"확인 못 한 항목: {_get(src, 'risk_miss')}" if _get(src, "risk_miss") else ""]
+    if any(extra):
+        L.append(("   " + " · ".join(x for x in extra if x), None))
+    L.append(("", None))
     # 타이밍
     tm = _timing(a, b)
     L.append((f"⏱ 매수 타이밍: {tm['timing']}", "h"))
@@ -393,7 +492,7 @@ def card(ticker: str, out: dict):
 
 
 def lookup(stock: dict, out: dict, ce: dict, ci: dict, log=print, progress=None, *, fetch_em=None, fetch_ei=None,
-           collect_fn=None, today=None, prices=None, manual=None):
+           collect_fn=None, today=None, prices=None, manual=None, stage2_fn=None):
     """스캔 결과에 없는 종목 하나를 지금 조회한다 (전체를 다시 스캔하지 않음).
     RS 백분위·업종 PER·적정가치처럼 다른 종목과 비교해 정하는 값은 이미 스캔한 종목들과 견주어 계산한다.
     반환 (바꿀 결과 dict 또는 None, 안내 문구). out 은 건드리지 않는다 — 화면 쪽에서 out.update(patch) 한다."""
@@ -410,7 +509,7 @@ def lookup(stock: dict, out: dict, ce: dict, ci: dict, log=print, progress=None,
     with datacache.session():
         em_new, pr = em.run_scan([stock], aaii=o["aaii"], trend=o["trend"], log=log, progress=progress, prices=prices,
                                  fetch_fn=fetch_em, bench=bench, top_n=o["top"], bounce_mode=o["bounce_mode"],
-                                 peers=em_prev)
+                                 peers=em_prev, stage2_fn=stage2_fn, today=today)
         df = pr.get(t)
         if df is None or not len(df):
             return None, (f"'{t}' 의 가격 데이터를 찾지 못했습니다. 티커(코드)가 맞는지 확인하세요 "
@@ -418,7 +517,8 @@ def lookup(stock: dict, out: dict, ce: dict, ci: dict, log=print, progress=None,
         ei_new, pr = ei.run_scan([stock], log=log, progress=progress, prices=pr, fetch_fn=fetch_ei, top_n=1,
                                  manual=manual, discover=False, sec_ua=o["sec_ua"], ai=o["ai"], today=today,
                                  collect_fn=collect_fn, markets=None, bench=bench, bounce_mode=o["bounce_mode"],
-                                 price_period=em.PRICE_PERIOD, fill_prices=True, peers=ei_prev)
+                                 price_period=em.PRICE_PERIOD, fill_prices=True, peers=ei_prev,
+                                 shared=_shared(em_new), stage2_fn=stage2_fn)
 
     def merge(prev, new):
         if prev is None or prev.empty:

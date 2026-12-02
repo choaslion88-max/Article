@@ -68,7 +68,7 @@ class SearchWindow(tk.Toplevel):
         super().__init__(host)
         self.host = host
         self.title("🔎 종목 검색")
-        self.geometry("1300x720")
+        self.geometry("1340x720")
         self.items: dict = {}                 # iid → 종목 dict
         self._seq = 0                         # 검색 번호 (늦게 도착한 예전 검색 결과를 버리려고)
         self._after = None
@@ -102,7 +102,8 @@ class SearchWindow(tk.Toplevel):
         self.b_em = ttk.Button(btns, text="📊 모멘텀 표에서 보기", command=lambda: self._goto("em"))
         self.b_ei = ttk.Button(btns, text="🚀 변곡점 표에서 보기", command=lambda: self._goto("ei"))
         self.b_look = ttk.Button(btns, text="🔄 이 종목 지금 조회", command=self._lookup)
-        for b in (self.b_chart, self.b_combo, self.b_em, self.b_ei, self.b_look):
+        self.b_hold = ttk.Button(btns, text="💼 보유 종목에 추가", command=self._hold)
+        for b in (self.b_chart, self.b_combo, self.b_em, self.b_ei, self.b_look, self.b_hold):
             b.pack(side="left", padx=(0, 6))
         ttk.Button(btns, text="닫기", command=self._close).pack(side="right")
 
@@ -250,6 +251,7 @@ class SearchWindow(tk.Toplevel):
         self.b_em.configure(state=on(sc and s.get("in_em")))
         self.b_ei.configure(state=on(sc and s.get("in_ei")))
         self.b_look.configure(state=on(bool(s) and not sc))
+        self.b_hold.configure(state=on(bool(s)))
 
     def _selected(self):
         s = self._sel()
@@ -276,6 +278,11 @@ class SearchWindow(tk.Toplevel):
         s = self._sel()
         if s and s.get("scanned"):
             self.host.show_in_table(where, s["ticker"])
+
+    def _hold(self):
+        s = self._sel()
+        if s:
+            self.host.hold.add({k: s.get(k) for k in ("ticker", "code", "name", "market")})
 
     # ------------------------------------------------------------------ 스캔에 없는 종목 조회
     def _lookup(self):

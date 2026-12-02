@@ -162,19 +162,25 @@ def fundamentals_kr(code: str, flows: bool = True):
     if not flows:
         return res
     try:
-        js = _get(code, "integration")
-        for it in js.get("totalInfos") or []:
-            if it.get("code") == "foreignRate":
-                fr = _num(it.get("value"))
-                res["inst"] = fr / 100 if fr is not None else None
-        deals = js.get("dealTrendInfos") or []
-        if deals:
-            nets = [(_num(d.get("foreignerPureBuyQuant")) or 0) + (_num(d.get("organPureBuyQuant")) or 0)
-                    for d in deals]
-            res["flow_days"] = f"{sum(n > 0 for n in nets)}/{len(nets)}"
-            res["flow_net"] = sum(nets)
-        tp = _num((js.get("consensusInfo") or {}).get("priceTargetMean"))
-        res["target_price"] = tp
+        res.update(globals()["flows"](code))
     except Exception:  # noqa: BLE001
         pass
     return res
+
+
+def flows(code: str):
+    """수급만: 외국인 보유율(inst), 최근 일별 외국인+기관 순매수일 수(flow_days 'k/n')·순매수 합(flow_net), 목표주가."""
+    out = {"inst": None, "flow_days": None, "flow_net": None, "target_price": None}
+    js = _get(code, "integration")
+    for it in js.get("totalInfos") or []:
+        if it.get("code") == "foreignRate":
+            fr = _num(it.get("value"))
+            out["inst"] = fr / 100 if fr is not None else None
+    deals = js.get("dealTrendInfos") or []
+    if deals:
+        nets = [(_num(d.get("foreignerPureBuyQuant")) or 0) + (_num(d.get("organPureBuyQuant")) or 0)
+                for d in deals]
+        out["flow_days"] = f"{sum(n > 0 for n in nets)}/{len(nets)}"
+        out["flow_net"] = sum(nets)
+    out["target_price"] = _num((js.get("consensusInfo") or {}).get("priceTargetMean"))
+    return out

@@ -26,9 +26,12 @@ import earnmom as em
 import earnscan
 import ei_app
 import em_app
+import es_hold
 import es_search
 import health
+import holdings
 import inflection as ei
+import quality
 import uitable
 
 APP_TITLE = "실적 스크리너 (실적 모멘텀 + 실적 변곡점 · 국장 · 미장)"
@@ -40,7 +43,8 @@ COMBO_COLS = [
     ("combo", "종합 판단", 250), ("market", "시장", 65), ("code", "코드", 80), ("name", "종목명", 170), ("price", "현재가", 90),
     ("ei_verdict", "변곡점 판정", 165), ("ei_score", "변곡점 총점", 85), ("grade", "모멘텀 등급", 85),
     ("em_score", "모멘텀 점수", 85), ("aaii_txt", "AAII", 60),
-    ("timing", "매수 판단", 120), ("timing_reason", "매수 타이밍 사유", 330), ("method", "매수 방식", 130),
+    ("timing", "매수 판단", 120), ("risk_txt", "⚠ 위험 점검", 340), ("earn_txt", "다음 실적 발표", 135),
+    ("timing_reason", "매수 타이밍 사유", 330), ("method", "매수 방식", 130),
     ("zone_txt", "매수 구간", 150), ("stop", "손절가(차트)", 95), ("stop_pct", "손절폭", 65),
     ("fair_value", "적정가치", 95), ("upside", "상승 여력", 80), ("ntm_txt", "향후 4분기 EPS", 110),
     ("cat_summary", "핵심 촉매 (유형·시점·근거)", 420), ("fy1_rev30", "올해 전망 30일", 100), ("fy2_rev30", "내년 전망 30일", 100),
@@ -48,7 +52,7 @@ COMBO_COLS = [
     ("data_txt", "전망치 데이터 검증", 240), ("review_line", "재검토선(-25%)", 110), ("industry_txt", "업종", 180),
 ]
 LEFT = {"combo", "name", "ei_verdict", "timing_reason", "method", "cat_summary", "ei_reason", "grade_reason", "data_txt",
-        "industry_txt", "timing"}
+        "industry_txt", "timing", "risk_txt"}
 PRICE = {"price", "stop", "fair_value", "review_line"}
 PCT = {"upside", "stop_pct"}
 PCT1 = {"fy1_rev30", "fy2_rev30"}
@@ -99,6 +103,8 @@ def enrich(df: pd.DataFrame):
     df["ntm_txt"] = [ntm(r) for r in recs]
     df["industry_txt"] = [ind(r) for r in recs]
     df["aaii_txt"] = ["✔" if r.get("aaii") else "-" for r in recs]
+    df["earn_txt"] = [quality.display({"rk_earn_date": r.get("earn_date"), "days_to_earn": r.get("days_to_earn")})["earn_txt"]
+                      for r in recs]
     df["stop_pct"] = [(r["stop"] / r["price"] - 1) if not _nan(r.get("stop")) and not _nan(r.get("price")) and r["price"] > 0
                       and r.get("timing") == em.NOW_BUY else None for r in recs]
     return df
@@ -110,6 +116,8 @@ def combo_tag(r):
         return "bothnow"
     if c == earnscan.BOTH_WAIT:
         return "both"
+    if "⚠" in c:                                              # 매수 구간이지만 위험 신호
+        return "risk"
     if "🟢" in c:
         return "now"
     return "us" if r.get("market") == "US" else "kr"
@@ -170,6 +178,8 @@ class App(tk.Tk):
         self.inf = ei_app.InflectionPanel(self.nb, self)
         self.nb.add(self.mom, text="  📊 실적 모멘텀 (전망치 상향)  ")
         self.nb.add(self.inf, text="  🚀 실적 변곡점 (미래 이익·촉매)  ")
+        self.hold = es_hold.HoldingsPanel(self.nb, self)
+        self.nb.add(self.hold, text="  💼 보유 종목 (매도 점검)  ")
 
         c = self.inf.cfg                                   # 종목 범위는 변곡점 설정(중형·소형주 포함)을 기준으로
         self.var_kr = tk.BooleanVar(value=c["kr"])
@@ -225,6 +235,7 @@ class App(tk.Tk):
         frame.columnconfigure(0, weight=1)
         tree.tag_configure("bothnow", background="#9fe6a0", font=(FONT[0], 10, "bold"))
         tree.tag_configure("both", background="#c8f7c5", font=(FONT[0], 10, "bold"))
+        tree.tag_configure("risk", background="#ffe08a", font=(FONT[0], 10, "bold"))
         tree.tag_configure("now", background="#dff5d8")
         tree.tag_configure("kr", background="#fff8f0")
         tree.tag_configure("us", background="#f0f6ff")
@@ -412,6 +423,7 @@ class App(tk.Tk):
         self.mom.show(out["em"], None, out["top"])
         self.inf.show(out["ei"])
         self._fill_combo(out["combo"])
+        self.hold.show(out)
 
     # ------------------------------------------------------------------ 로그·큐
     def log(self, msg):
@@ -493,14 +505,23 @@ class App(tk.Tk):
         st1, sum1, _ = self.mom.show(out["em"], out.get("val"), out["top"])
         st2, sum2, _ = self.inf.show(out["ei"])
         self._fill_combo(out["combo"])
+        hdf = self.hold.show(out)
         c = self.combo["combo"] if not self.combo.empty else pd.Series(dtype=str)
-        n_both, n_now = int(c.isin([earnscan.BOTH_NOW, earnscan.BOTH_WAIT]).sum()), int((c == earnscan.BOTH_NOW).sum())
+        n_both, n_now = int(c.isin(earnscan.BOTH).sum()), int((c == earnscan.BOTH_NOW).sum())
         hw = self.health
         self.log(f"결과 — ⭐ 둘 다 충족 {n_both}(🟢 {n_now}) | 변곡점 {st2} | 모멘텀 {st1}")
         self._idle(f"완료: ⭐ 둘 다 {n_both}(🟢 {n_now})" + (f" · ⚠ 데이터 경고 {len(hw)}" if hw else "")
                    + " — 자세한 수는 아래 로그")
         self.nb.select(0)
         msg = (health.text(hw) + "\n\n") if hw else ""
+        if not hdf.empty:                                    # 보유 종목 점검을 맨 위에 — 살 종목보다 먼저 볼 것
+            msg += holdings.summary(hdf) + "\n"
+            alert = hdf[hdf["status"].isin([holdings.SELL, holdings.WATCH])].head(8).to_dict("records")
+            msg += "".join(f"  {r['status']} {r['name']}: {str(r['alerts'])[:150]}\n" for r in alert)
+            msg += "\n"
+        ml = earnscan.market_line(out["em"])
+        if ml:
+            msg += f"시장 국면 — {ml}\n\n"
         msg += f"⭐ 두 전략 모두 충족 {n_both}종목 (그중 🟢 지금 매수 구간 {n_now})"
         top = enrich(self.combo).head(14).to_dict("records") if not self.combo.empty else []
         if top:
@@ -548,7 +569,8 @@ class App(tk.Tk):
                 os.path.join(d, f"실적스크리너_종합_{stamp}.csv"), index=False, encoding="utf-8-sig")
         self.mom.save_csv(d, stamp)
         self.inf.save_csv(d, stamp)
-        self.log(f"CSV 저장: {d} (종합 · 실적모멘텀 · 실적변곡점 · 촉매근거)")
+        self.hold.save_csv(d, stamp)
+        self.log(f"CSV 저장: {d} (종합 · 실적모멘텀 · 실적변곡점 · 촉매근거 · 보유종목 점검)")
 
     def help(self):
         win = tk.Toplevel(self)
@@ -570,9 +592,11 @@ HELP = f"""[이 프로그램] 실적 모멘텀 스크리너와 실적 변곡점 
  ⭐ 종합       : 두 판정을 종목별로 나란히 놓은 표
 
 [⭐ 종합 판단 — 위에서부터 차례로]
- {earnscan.BOTH_NOW}  : 🚀 변곡점 후보 + 모멘텀 충족 + 지금 매수 구간
+ {earnscan.BOTH_NOW}  : 🚀 변곡점 후보 + 모멘텀 충족 + 지금 매수 구간 + 위험 신호 없음
+ {earnscan.BOTH_RISK} : 위와 같지만 ⚠ 위험 점검에 매수 보류 사유가 있음 (노란 줄)
  {earnscan.BOTH_WAIT}  : 🚀 변곡점 후보 + 모멘텀 충족, 매수 구간은 아직
  {earnscan.INF_NOW}      : 변곡점 후보만 충족, 지금 매수 구간
+ {earnscan.INF_RISK}      : 변곡점 후보 · 매수 구간이지만 매수 보류 사유가 있음
  📊🟢 모멘텀 등급 S·A·B · 지금 매수 구간 : 모멘텀만 충족 (등급 S·A·B는 매수 구간일 때만 나옴)
  {earnscan.INF_WAIT}      : 변곡점 후보만 충족, 매수 구간 대기
  📊 모멘텀 후보 (등급 C·대기)     : 모멘텀 후보이지만 추가 검토 필요 또는 매수 구간 대기
@@ -584,6 +608,37 @@ HELP = f"""[이 프로그램] 실적 모멘텀 스크리너와 실적 변곡점 
  · 종합 판단은 두 판정을 묶어 보여 주는 표시입니다. 새 점수가 아니고 검증된 기준도 아닙니다.
    '⭐ 둘 다 충족' 종목은 추적 목록에 따로 기록됩니다 → 🚀 실적 변곡점 탭의 📈 추적에서 성과 비교.
  · 후보는 "지금 사라"가 아니라 조사할 종목입니다. 촉매 원문, 전망치 추이, 애널리스트 수를 직접 확인하세요.
+
+[⚠ 위험 점검 — '사면 안 되는 이유'] 점수에 더하지 않고 따로 봅니다. 모든 표의 '⚠ 위험 점검' 칸에 표시됩니다.
+ ⛔ 매수 보류 (하나라도 있으면 모멘텀 등급을 C(추가 검토)로 낮추고 '지금 매수 구간'에서 뺍니다)
+  · 실적 발표 {quality.EARN_BLOCK_DAYS}일 이내 — 발표 직전에 사면 하루 만에 손절선을 건너뛰는 갭을 맞을 수 있음
+  · 희석: 미장은 주식 수가 1년 새 {quality.SHARES_BLOCK:.0%} 이상 증가, 국장은 최근 15개월 안에 유상증자 결정 공시(DART)가 있을 때
+    (주식 분할은 Yahoo 값에 이미 반영돼 있어 걸리지 않습니다. 국장은 주식 수 자료가 흔들려 공시가 있을 때만 보류합니다)
+  · 순이익은 흑자인데 영업현금흐름이 적자 (금융업 제외 — 렌탈·리스형 사업은 원래 그럴 수 있으니 확인)
+  · 50일 평균 거래대금이 미장 $5M / 국장 10억원 미만
+  · 시장이 하락 추세·반등 시도 단계 (지수가 200일선 아래이거나 상승 전환이 확인되지 않음)
+ △ 주의 (표시만)
+  · 실적 발표 {quality.EARN_BLOCK_DAYS + 1}~{quality.EARN_WARN_DAYS}일 전 · 주식 수 {quality.SHARES_WARN:.0%} 이상 증가(국장은 10% 넘어도 주의) · 전환사채 등 발행 결정(국장)
+  · 영업현금흐름이 순이익의 절반 미만 · 매출은 줄었는데 이익만 증가 · 영업이익률 {quality.MARGIN_DROP * 100:.0f}%p 이상 하락
+  · 업종 약세(같은 업종 종목들의 RS 중앙값 {quality.GROUP_WEAK} 이하) · 거래대금 적음
+  · 미장: 공매도 잔고 {quality.SHORT_HIGH:.0%} 이상 또는 한 달 새 급증 / 국장: 외국인·기관 순매도 지속(최근 5일)
+  · 애널리스트 전망 편차 큼(최고·최저 차이가 평균의 {quality.DISP_HIGH:.0%} 이상) · 상향 근거 얇음(전망치는 5% 넘게 올랐는데 상향 1명 이하)
+  · 경기순환 업종인데 영업이익률이 과거 중앙값의 {quality.CYC_RATIO}배 이상이고 최근 몇 년 중 최고 — 이익 정점일 수 있어 낮은 PER을 싸다고 보면 안 됨
+ ✚ 긍정 (표시만): 자사주 소각 등으로 주식 수 감소 · 매출·마진 동반 개선 · 업종 강세 · 외국인·기관 순매수
+ · 시장이 '조정/혼조'일 때는 종목마다 적지 않고 스캔 결과 창과 로그의 '시장 국면' 한 줄로 알려 줍니다.
+ · 국장의 유상증자·전환사채 공시와 외국인·기관 수급은 '후보 종목'만 조회합니다(전 종목을 받으면 느려짐).
+ · 국장은 공매도 자료가 없고, 실적 발표일은 3종목 중 1종목꼴로만 나오며 대부분 '추정'입니다.
+ · 내부자 거래는 넣지 않았습니다 — Yahoo 자료는 스톡옵션 행사·주식 보상이 '매수'로 잡혀 신호로 쓸 수 없었습니다.
+ · 기준값은 초기 설계값이고 검증된 값이 아닙니다. 어떤 경고가 실제로 손실을 막았는지는 스냅샷에 기록해 두고 나중에 확인합니다.
+
+[💼 보유 종목 — 산 뒤 관리] 산 종목(매수가·매수일·손절가)을 넣어 두면 스캔할 때마다, ⏰ 자동 스캔 때도 점검합니다.
+ 🔴 매도 검토 : 손절가 이탈 · 전망치가 꺾이는 중(30일 하향) — 숫자로 확인되는 것만
+ 🟡 주의      : 촉매 부정 신호(연기·취소 등 — 키워드로 찾으므로 원문 확인) · 적정가치 도달 · 200일선/50일선 아래 ·
+                실적 발표 {holdings.EARN_DAYS}일 이내 · 위험 점검의 매수 보류 사유(희석·현금흐름 등)
+ 🟢 유지      : 위 신호 없음
+ · 신호는 "팔아라"가 아니라 투자 이유가 아직 유효한지 다시 볼 때라는 표시입니다.
+ · 손절가를 적지 않으면 매수가 −{holdings.DEFAULT_STOP:.0%}를 씁니다. 스캔 범위 밖의 보유 종목도 스캔할 때 그 종목만 따로 조회합니다.
+ · 🔎 종목 검색 창의 '💼 보유 종목에 추가' 버튼으로도 넣을 수 있습니다.
 
 [종목 범위] 상단에서 국장(시총 상위 N)·미장(S&P500, +나스닥100, +중형주 S&P400, +소형주 S&P600)을 고릅니다.
  두 전략이 같은 목록을 씁니다. 변곡점의 '📡 이벤트 먼저 찾기'로 추가된 목록 밖 종목은 변곡점에만 나옵니다.
@@ -665,8 +720,18 @@ def selftest():
             kids = w.tree.get_children()
             assert len(kids) == 1 and w.items[kids[0]]["looked_up"], [w.items[k] for k in kids]
             w._selected()
-            assert "검색으로 따로 조회한 종목" in w.txt.get("1.0", "end")
+            assert "검색으로 따로 조회한 종목" in w.txt.get("1.0", "end") and "위험 점검" in w.txt.get("1.0", "end")
             w._chart()
+            # ⚠ 위험 점검 칸 · 💼 보유 종목 탭 (저장 파일은 건드리지 않고 메모리의 목록으로)
+            assert "risk_txt" in a.out["em"].columns and "risk_txt" in a.out["combo"].columns
+            items = [{"ticker": "T3", "code": "T3", "name": "테스트3", "market": "US", "buy_price": 200.0,
+                      "buy_date": "2026-11-02"},
+                     {"ticker": "ZZ", "code": "ZZ", "name": "스캔 밖", "market": "US", "buy_price": 10.0,
+                      "buy_date": "2026-11-02"}]
+            hdf = a.hold.show(a.out, items=items)
+            assert len(a.hold.tree.get_children()) == 2 and list(hdf["status"]) == [holdings.SELL, holdings.NODATA], hdf
+            assert "손절가" in hdf.loc[0, "alerts"] and holdings.summary(hdf).startswith("💼 보유 2종목")
+            a.nb.select(a.hold)
         errs = []
 
         def safe_fill():

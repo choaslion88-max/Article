@@ -162,6 +162,13 @@ def fetch_one(ticker: str, market: str):
         except Exception:  # noqa: BLE001
             pass
         rec["eps_src"] = "Yahoo"
+    # 위험 점검용 값 (실적 발표일·공매도·내부자·전망 편차 / 주식 수·매출·영업이익률·현금흐름) — 국장도 Yahoo 재무 표 사용
+    try:
+        stmt = ydata.statements(ticker, lz)
+    except Exception:  # noqa: BLE001
+        stmt = None
+    import quality
+    rec.update(quality.raw_fields(info, tv, stmt))
     return rec
 
 
@@ -534,6 +541,9 @@ def review_flags(r: dict):
         out.append("데이터 확인: " + str(r["data_soft"]))
     if r.get("val_flag"):
         out.append("밸류 부담: " + str(r["val_flag"]))
+    import quality
+    if quality.blocked(r):                                # 실적 발표 임박·희석·현금흐름·거래대금·시장 하락 등
+        out.append("위험 신호: " + str(r["risk_block"]))
     return out
 
 
@@ -1000,12 +1010,39 @@ def _bench_close(bench, market):
 PRICE_PERIOD = "5y"           # 과거 PER(회계연도 말 주가 ÷ 그해 EPS)을 계산하려면 4~5년 주가가 필요
 
 
+def risk_checks(rows, ctx, prices, markets, aaii, trend, top_n, stage2_fn=None, progress=None, log=print, today=None):
+    """위험 점검(quality)을 행에 채운다. 국장 '후보' 종목만 희석 공시(DART)·수급(네이버)을 더 받는다."""
+    import quality
+    quality.add_group_rs(rows + ctx)
+    pre = apply_rules(rows, aaii, trend, top_n)                    # 후보(등급이 매겨지는 종목)를 먼저 가린다
+    cand = set(pre[pre["grade"] != "-"]["ticker"]) if not pre.empty else set()
+    todo = [r for r in rows if r["ticker"] in cand and r.get("market") != "US"]
+    if todo:
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+        fn = stage2_fn or quality.stage2_kr
+        log(f"위험 점검: 국장 후보 {len(todo)}종목의 희석 공시·수급 조회 중...")
+        with ThreadPoolExecutor(max_workers=4) as ex:
+            futs = {ex.submit(fn, r, today): r for r in todo}
+            for i, f in enumerate(as_completed(futs), 1):
+                try:
+                    futs[f].update(f.result() or {})
+                except Exception:  # noqa: BLE001
+                    pass
+                if progress:
+                    progress("공시·수급", i, len(futs))
+    for r in rows:
+        r.update(quality.assess(r, price_df=prices.get(r["ticker"]), market=markets.get(r.get("market")), today=today))
+    nb = sum(1 for r in rows if r["ticker"] in cand and quality.blocked(r))
+    if cand:
+        log(f"위험 점검: 후보 {len(cand)}종목 중 매수 보류 사유 {nb}종목 ('위험 점검' 칸)")
+
+
 RS_MIN_PEERS = 30             # 종목 하나만 따로 조회할 때: 같은 시장의 비교 종목이 이보다 적으면 RS 를 매기지 않는다
 
 
 def run_scan(universe: list[dict], *, aaii: dict | None = None, trend: dict | None = None, log=print,
              progress=None, prices=None, fetch_fn=None, bench: dict | None = None, top_n: int = 30,
-             bounce_mode: str | None = None, peers: pd.DataFrame | None = None):
+             bounce_mode: str | None = None, peers: pd.DataFrame | None = None, stage2_fn=None, today=None):
     """반환 (결과 DataFrame, prices dict).
     peers: 이미 스캔한 결과(종목 검색으로 한 종목만 더 조회할 때). RS 백분위·업종 PER 중앙값처럼 다른 종목과
     비교해 정하는 값을 이 종목들과 견주어 계산한다. peers 의 값은 바꾸지 않는다."""
@@ -1081,6 +1118,7 @@ def run_scan(universe: list[dict], *, aaii: dict | None = None, trend: dict | No
         r.update(exit_plan(r))
         out.append(r)
     sector_pe(out + ctx)                                            # ctx 는 복사본 — 업종 중앙값 계산에만 쓴다
+    risk_checks(out, ctx, prices, markets, aaii, trend, top_n, stage2_fn, progress, log, today)
     df = apply_rules(out, aaii, trend, top_n)
     if (trend or {}).get("trend_on") and not df.empty:
         log(f"주가 추세 조건 적용: AAII 충족 {int(df['aaii_pass'].sum())} → 추세까지 충족 {int(df['final_pass'].sum())}종목")
@@ -1192,7 +1230,10 @@ SNAP_COLS = ["ticker", "name", "market", "price", "fy1_eps", "fy1_eps_7d", "fy1_
              "fy1_end", "fy2_end", "fy1_year_ago", "fy1_avg", "fy2_avg", "last_fye", "mrq", "eps_ccy", "price_ccy",
              "fy_roll", "fy1_up30v", "fy1_down30v", "fy2_up30v", "fy2_down30v", "data_hard", "data_soft",
              "pe_fwd", "pe_fwd_basis", "pe_sector", "pe_hist_med", "pe_trailing", "sector", "industry",
-             "verdict", "method", "grade", "est_src"]
+             "verdict", "method", "grade", "est_src",
+             # 위험 점검 — 어떤 경고가 실제로 손실을 막았는지 나중에 검증하려고 남긴다
+             "risk_keys", "risk_block", "rk_earn_date", "rk_shares_yoy", "rk_ocf", "rk_ni", "rk_rev_yoy", "rk_opm_ttm",
+             "rk_short_pct", "rk_disp", "group_rs", "avg_value", "market_state"]
 
 
 def save_snapshot(res: pd.DataFrame, when: dt.datetime | None = None):

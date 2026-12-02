@@ -228,7 +228,12 @@ def _status(e):
 # ----------------------------------------------------------------------
 TS_URL = "https://query2.finance.yahoo.com/ws/fundamentals-timeseries/v1/finance/timeseries"
 STMT_KEYS = {"DilutedEPS": "Diluted EPS", "BasicEPS": "Basic EPS",
-             "NetIncomeCommonStockholders": "Net Income Common Stockholders", "NetIncome": "Net Income"}
+             "NetIncomeCommonStockholders": "Net Income Common Stockholders", "NetIncome": "Net Income",
+             # 위험 점검용 (같은 요청에 항목만 추가): 매출·영업이익(마진 추이), 현금흐름(이익의 질), 주식 수(희석)
+             "TotalRevenue": "Total Revenue", "OperatingIncome": "Operating Income",
+             "OperatingCashFlow": "Operating Cash Flow", "FreeCashFlow": "Free Cash Flow",
+             "OrdinarySharesNumber": "Ordinary Shares Number", "DilutedAverageShares": "Diluted Average Shares"}
+STMT_VER = 2                   # 항목이 늘면 올린다 — 예전 저장분(항목 부족)은 다시 받는다
 STMT_EMPTY_TTL = dc.DAY        # 손익계산서가 없는 종목(ETF·티커 변경)은 하루 동안 다시 묻지 않음
 
 
@@ -287,12 +292,12 @@ def _stmt_request(lz: Lazy):
         js = data.get_raw_json(url)
     except Exception as e:  # noqa: BLE001
         if _status(e) == 404:
-            return {"q": pd.DataFrame(), "a": pd.DataFrame()}
+            return {"q": pd.DataFrame(), "a": pd.DataFrame(), "ver": STMT_VER}
         raise
     res = (js or {}).get("timeseries", {}).get("result") if isinstance(js, dict) else None
     if res is None:
         raise RuntimeError("Yahoo 응답 없음 (요청 제한·일시 차단 가능성)")
-    return parse_statements(res)
+    return {**parse_statements(res), "ver": STMT_VER}
 
 
 def _stmt_ttl(v):
@@ -310,7 +315,8 @@ def _stmt_ttl(v):
 def statements(ticker: str, lz: Lazy | None = None):
     """{'q': 분기, 'a': 연간} EPS·순이익 표 — 요청 1번, 새 분기·연도 실적이 나올 때까지 저장."""
     lz = lz or Lazy(ticker)
-    return dc.memo("yahoo_stmt", ticker, lambda: _call(lambda: _stmt_request(lz)), _stmt_ttl,
+    # 저장 이름에 버전을 넣는다 — keep 은 '저장할지'만 정하므로, 항목이 늘기 전 저장분을 버리려면 이름이 달라야 한다
+    return dc.memo("yahoo_stmt", f"{ticker}@{STMT_VER}", lambda: _call(lambda: _stmt_request(lz)), _stmt_ttl,
                    keep=lambda v: isinstance(v, dict) and "q" in v)
 
 
@@ -337,9 +343,9 @@ def a_income(ticker: str, lz: Lazy | None = None):
 # ======================================================================
 QS_URL = "https://query2.finance.yahoo.com/v10/finance/quoteSummary"
 BUNDLE_MODULES = ("earningsTrend", "earningsHistory", "financialData", "defaultKeyStatistics", "summaryDetail",
-                  "assetProfile", "quoteType")
+                  "assetProfile", "quoteType", "calendarEvents")
 INFO_MODULES = ("summaryDetail", "defaultKeyStatistics", "financialData", "assetProfile", "quoteType")
-BUNDLE_VER = 1
+BUNDLE_VER = 3                 # 모듈이 바뀌면 올린다 (3: 다음 실적 발표일 추가)
 
 
 def _periodic_df(trend_items, key):
@@ -388,6 +394,22 @@ def _flatten_info(result):
             if v is None or isinstance(v, (list, dict)):
                 continue
             out[k] = v
+    out.update(_extras(result))
+    return out
+
+
+def _raw(v):
+    return v.get("raw") if isinstance(v, dict) else v
+
+
+def _extras(result):
+    """위험 점검용 값 — 다음 실적 발표일(calendarEvents). yfinance 의 info 에는 없는 값이라 이름 앞에 '_' 를 붙인다."""
+    out = {}
+    ce = (result.get("calendarEvents") or {}).get("earnings") or {}
+    ds = [d for d in (_raw(x) for x in (ce.get("earningsDate") or [])) if isinstance(d, (int, float))]
+    if ds:
+        out["_earn_ts"], out["_earn_ts_end"] = min(ds), max(ds)       # 날짜가 둘이면 '이 사이'라는 뜻
+        out["_earn_est"] = bool(_raw(ce.get("isEarningsDateEstimate")))
     return out
 
 
@@ -457,8 +479,8 @@ def bundle(ticker: str, lz: Lazy | None = None):
         b = _fetch_bundle(lz)
         fetched.append(b)
         return b
-    b = dc.memo("yahoo_bundle", ticker, fetch, dc.ESTIMATE_TTL,
-                keep=lambda v: isinstance(v, dict) and v.get("ver") == BUNDLE_VER)
+    b = dc.memo("yahoo_bundle", f"{ticker}@{BUNDLE_VER}", fetch, dc.ESTIMATE_TTL,      # 버전이 바뀌면 예전 저장분을 안 쓴다
+                keep=lambda v: isinstance(v, dict))
     if fetched and len(b["info"]) > 2:
         dc.save("yahoo_info", ticker, b["info"], time.time() + _info_ttl(b["info"]))
     return b

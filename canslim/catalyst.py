@@ -78,7 +78,7 @@ NEG_EN = re.compile(r"\bdelay(?:ed|s)?\b|\bpostpone|\bterminat|\bwithdr[ae]w|\bf
                     r"\bcomplete response letter\b|\bCRL\b|\brecall\b", re.I)
 MAG = re.compile(r"\$\s?\d[\d,.]*\s?(?:billion|million|bn|mn|B|M)\b|\d[\d,.]*\s?(?:억|조)\s?원|\d[\d,.]*\s?%|"
                  r"record|largest|unprecedented|historic|사상\s*최대|역대\s*최대|최대\s*규모", re.I)
-BOILER = re.compile(r"forward-looking statements?|safe harbor|cautionary statement|Securities Litigation Reform|"
+BOILER = re.compile(r"forward[- ]looking statements?|safe harbor|cautionary statement|Securities Litigation Reform|"
                     r"non-GAAP|reconciliation|investor relations website|conference call|webcast|"
                     r"무단\s*전재|투자\s*판단의\s*최종", re.I)
 RELEASE_TABLE = re.compile(r"release date|launch date|launch timing|출시일|출시\s*일정", re.I)

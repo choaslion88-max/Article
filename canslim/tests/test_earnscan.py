@@ -225,3 +225,31 @@ def test_lookup_unknown_ticker_and_few_peers(monkeypatch):
     row = patch["em"].set_index("ticker").loc["NEW"]
     assert pd.isna(row["rs"]) and "RS 비교 불가" in row["rs_note"]
     assert "RS 비교 불가" in "\n".join(s for s, _ in earnscan.card("NEW", {**out, **patch}))
+
+
+# ---------------------------------------------------------------- 보유 종목 점검
+def test_check_holdings_looks_up_out_of_scan_holdings(monkeypatch):
+    out, kw, calls = _scan_fixture(monkeypatch)
+    items = [{"ticker": "T05", "name": "테스트05", "market": "US", "buy_price": 200.0, "buy_date": "2026-11-02"},
+             {"ticker": "NEW", "name": "새종목", "market": "US", "buy_price": 100.0, "buy_date": "2026-11-02"},
+             {"ticker": "NOPE", "name": "없는종목", "market": "US", "buy_price": 5.0, "buy_date": "2026-11-02"}]
+    logs = []
+    looked = []
+
+    def lk(stock, o, ce, ci, log=print):
+        looked.append(stock["ticker"])
+        return earnscan.lookup(stock, o, {"top": 5}, {}, log=lambda m: None, manual=[], **kw)
+    df = earnscan.check_holdings(out, {"top": 5}, {}, log=logs.append, items=items, lookup_fn=lk)
+    assert looked == ["NEW", "NOPE"]                                    # 스캔 범위 밖의 보유 종목만 따로 조회
+    assert "NEW" in set(out["em"]["ticker"]) and out["looked_up"] == ["NEW"]
+    d = df.set_index("ticker")
+    import holdings
+    assert d.loc["T05", "status"] == holdings.SELL and "손절가" in d.loc["T05", "alerts"]      # 200에 사서 98 → 손절 이탈
+    assert d.loc["NOPE", "status"] == holdings.NODATA and d.loc["NEW", "status"] in (holdings.HOLD, holdings.WATCH, holdings.SELL)
+    assert any("💼 보유 3종목" in m for m in logs) and any("매도 검토" in m and "테스트05" in m for m in logs)
+    s = earnscan.summary(out)
+    assert s["보유 종목"].startswith("3종목") and "테스트05" in s["🔴 매도 검토"]
+    # 보유 종목이 없으면 아무것도 하지 않는다
+    out2, _, _ = _scan_fixture(monkeypatch, n=6)
+    assert earnscan.check_holdings(out2, {}, {}, log=logs.append, items=[]).empty and "보유 종목" not in earnscan.summary(out2)
+

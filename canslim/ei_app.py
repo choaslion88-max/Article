@@ -15,6 +15,7 @@ import pandas as pd
 
 import catalyst as cat
 import inflection as ei
+import quality
 import screener
 import uitable
 import universe
@@ -25,6 +26,7 @@ FONT = ("Malgun Gothic", 10) if IS_WIN else ("TkDefaultFont", 10)
 CAND_COLS = [
     ("rank", "순위", 45), ("market", "시장", 65), ("code", "코드", 80), ("name", "종목명", 170), ("price", "현재가", 90),
     ("action", "최종 판단", 215), ("verdict", "판정", 165), ("score", "총점", 55),
+    ("risk_txt", "⚠ 위험 점검", 340), ("earn_txt", "다음 실적 발표", 135),
     ("t_reason", "매수 타이밍 사유", 330), ("t_method", "매수 방식", 130), ("t_zone_txt", "매수 구간", 150),
     ("t_stop", "손절가(차트)", 95), ("t_stop_pct", "손절폭", 65), ("t_cautions", "타이밍 주의", 220),
     ("t_bounce", "50일선 지지·반등", 220), ("score_detail", "점수 내역", 330),
@@ -71,7 +73,7 @@ PRICE = {"price", "fair_value", "bear_value", "review_line", "t_stop", "선정�
 WRAP = {"name", "score_detail", "cat_summary", "cat_types", "backlog_txt", "notes", "cat_neg", "hold_check",
         "verdict_reason", "ai_summary", "discovered_by", "sector", "industry", "text", "event", "note", "error",
         "목록", "손절·매도 결과", "fair_pe_basis", "trend_txt", "cat_when", "timing", "verdict", "action",
-        "t_reason", "t_cautions", "t_bounce", "t_method"}
+        "t_reason", "t_cautions", "t_bounce", "t_method", "risk_txt"}
 
 
 def _nan(v):
@@ -136,6 +138,9 @@ def enrich(df: pd.DataFrame):
     df["cum2_txt"] = [cum2(r) for r in recs]
     df["rev_txt"] = [rev(r) for r in recs]
     df["inv_txt"] = ["조사함" if r.get("investigated") else "-" for r in recs]
+    df["earn_txt"] = [quality.display(r)["earn_txt"] for r in recs]
+    if "risk_txt" not in df:
+        df["risk_txt"] = "-"
     if "code" not in df:
         df["code"] = df["ticker"]
     return df
@@ -279,6 +284,7 @@ class InflectionPanel(ttk.Frame):
         frame.columnconfigure(0, weight=1)
         tree.tag_configure("buy", background="#c8f7c5", font=(FONT[0], 10, "bold"))
         tree.tag_configure("buynow", background="#9fe6a0", font=(FONT[0], 10, "bold"))
+        tree.tag_configure("buyrisk", background="#ffe08a", font=(FONT[0], 10, "bold"))
         tree.tag_configure("idea", background="#fff3c4")
         tree.tag_configure("check", background="#e8f1fb")
         tree.tag_configure("priced", background="#fdebd0")
@@ -314,6 +320,8 @@ class InflectionPanel(ttk.Frame):
         v = r.get("verdict")
         if r.get("action") == ei.BUY_NOW_ACTION:
             return "buynow"
+        if r.get("action") == ei.BUY_RISK_ACTION:
+            return "buyrisk"
         return {ei.BUY: "buy", ei.IDEA: "idea", ei.CHECK: "check", ei.PRICED: "priced", ei.FAILED: "failed", ei.DOWNREV: "downrev"}.get(v, "")
 
     def _fill(self, tree, df, rank=False, tagfn=None):
@@ -584,7 +592,8 @@ class InflectionPanel(ttk.Frame):
         summary = f"🚀 실적 변곡점 — 후보 {nb}종목 (그중 🟢 지금 매수 구간 {nnow}) · 💡 촉매 있음·전망 미반영 {ni}종목"
         msg = (f"촉매 조사 {len(inv)}종목 중  🚀 변곡점 후보 {nb}종목 (그중 🟢 지금 매수 구간 {nnow}) · "
                f"💡 촉매 있음·전망 미반영 {ni}종목")
-        for v, label in ((ei.BUY_NOW_ACTION, None), (ei.BUY_WAIT_ACTION, None), (ei.IDEA, ei.IDEA)):
+        for v, label in ((ei.BUY_NOW_ACTION, None), (ei.BUY_RISK_ACTION, None), (ei.BUY_WAIT_ACTION, None),
+                         (ei.IDEA, ei.IDEA)):
             if inv.empty:
                 continue
             sub = (inv[inv["action"] == v] if label is None and "action" in inv else inv[inv["verdict"] == v]).head(10)
@@ -593,7 +602,8 @@ class InflectionPanel(ttk.Frame):
                     f"• [{r['market']}] {r['name']} ({r['code']}) 총점 {r['score']:.0f} · 향후4분기 {r['ntm_txt']} · "
                     f"여력 {fmt('upside', r)}"
                     + (f" · 매수 구간 {r.get('t_zone_txt')} · 손절 {fmt('t_stop', r)}" if v == ei.BUY_NOW_ACTION else
-                       (f"\n    대기 사유: {str(r.get('t_reason'))[:90]}" if v == ei.BUY_WAIT_ACTION else ""))
+                       (f"\n    ⛔ 위험 신호: {str(r.get('risk_block'))[:110]}" if v == ei.BUY_RISK_ACTION else
+                        (f"\n    대기 사유: {str(r.get('t_reason'))[:90]}" if v == ei.BUY_WAIT_ACTION else "")))
                     + f"\n    {str(r.get('cat_summary'))[:110]}"
                     for r in sub.to_dict("records"))
         if nf:

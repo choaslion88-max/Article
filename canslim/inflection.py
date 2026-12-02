@@ -176,6 +176,14 @@ def fetch_one(ticker: str, market: str):
         except (IndexError, KeyError):
             pass
     rec["yname"] = info.get("shortName") or info.get("longName")
+    # 위험 점검용 값 (모멘텀과 같은 요청을 재사용)
+    try:
+        import ydata
+        stmt = ydata.statements(ticker)
+    except Exception:  # noqa: BLE001
+        stmt = None
+    import quality
+    rec.update(quality.raw_fields(info, {"tr": tr, "rv": rv, "ee": ee}, stmt))
     if market != "US":
         rec.update(_naver_kr(ticker[:6]))
         if _m(rec.get("ttm_eps")) and not _m(rec.get("ttm_eps_naver")):
@@ -489,6 +497,7 @@ def verdict(r: dict):
 # 매수 타이밍 — '무엇을 살지'(변곡점 판정)와 '언제 살지'(실적 모멘텀의 매수 구간 판정)를 합친다
 # ======================================================================
 BUY_NOW_ACTION = "🚀🟢 변곡점 · 지금 매수 구간"
+BUY_RISK_ACTION = "🚀⚠ 변곡점 · 위험 신호 확인"       # 매수 구간이지만 매수 보류 사유(실적 발표 임박·희석·시장 하락 등)가 있음
 BUY_WAIT_ACTION = "🚀⏳ 변곡점 · 매수 구간 대기"
 
 
@@ -516,9 +525,12 @@ def attach_timing(r: dict, df, bench_close=None, market=None, bounce_mode=None):
 def action_of(r: dict):
     """최종 판단: 변곡점 후보 중 지금 매수 구간인지."""
     import earnmom as em
+    import quality
     if r.get("verdict") != BUY:
         return "-"
-    return BUY_NOW_ACTION if r.get("t_verdict") == em.NOW_BUY else BUY_WAIT_ACTION
+    if r.get("t_verdict") != em.NOW_BUY:
+        return BUY_WAIT_ACTION
+    return BUY_RISK_ACTION if quality.blocked(r) else BUY_NOW_ACTION
 
 
 def hold_checks(r: dict):
@@ -560,10 +572,12 @@ def _region(market) -> str:
 def run_scan(universe: list[dict], *, log=print, progress=None, prices=None, fetch_fn=None, top_n=40,
              manual=None, discover=False, sec_ua=None, ai=None, today=None, collect_fn=None, markets=None,
              bench: dict | None = None, bounce_mode: str | None = None, price_period: str | None = None,
-             fill_prices: bool = False, peers: pd.DataFrame | None = None):
+             fill_prices: bool = False, peers: pd.DataFrame | None = None, shared: dict | None = None,
+             stage2_fn=None):
     """반환 (결과 DataFrame, prices). ai = {"key":..., "model":..., "max":..} 이면 상위 종목을 Claude로 추가 분석.
     markets: 화면에서 고른 시장 {"KR", "US"} — 이벤트 탐색·내 촉매 입력 종목도 이 시장만 넣는다 (None 이면 전부).
-    peers: 이미 스캔한 결과(종목 검색으로 한 종목만 더 조회할 때) — 적정 PER(업종 중앙값)을 이 종목들과 함께 계산한다."""
+    peers: 이미 스캔한 결과(종목 검색으로 한 종목만 더 조회할 때) — 적정 PER(업종 중앙값)을 이 종목들과 함께 계산한다.
+    shared: {티커: {group_rs, group_n, rs}} — 모멘텀 쪽에서 구한 업종 강도(위험 점검에 사용)."""
     import screener
     today = today or dt.date.today()
     fetch_fn = fetch_fn or fetch_all
@@ -637,6 +651,8 @@ def run_scan(universe: list[dict], *, log=print, progress=None, prices=None, fet
         r.update(price_metrics(prices.get(t)))
         if t in found:
             r["discovered_by"] = found[t]
+        if shared and t in shared:
+            r.update({k: v for k, v in shared[t].items() if k not in r})
         add_metrics(r, today)
         rows.append(r)
     # 너무 작은 발견 종목(시총 3억달러 미만)은 제외
@@ -657,12 +673,20 @@ def run_scan(universe: list[dict], *, log=print, progress=None, prices=None, fet
     todo = [r for r in rows if r["ticker"] in targets]
     log(f"촉매 조사: {len(todo)}종목 (정량 점수 시장별 상위 {top_n} + 내 촉매 {len(man_t)} + 이벤트 탐색 {len(found)})")
 
+    import quality
+    s2 = stage2_fn or quality.stage2_kr
+
     def work(r):
         try:
-            return r["ticker"], collect_fn(r, ua=sec_ua, today=today, manual=manual,
-                                           fy_end_month=r.get("fy_end_month") or 12)
+            res = collect_fn(r, ua=sec_ua, today=today, manual=manual, fy_end_month=r.get("fy_end_month") or 12)
         except Exception as e:  # noqa: BLE001
-            return r["ticker"], {"cat_errors": str(e)[:80]}
+            res = {"cat_errors": str(e)[:80]}
+        if r.get("market") != "US":                      # 국장 조사 종목: 희석 공시·수급 (위험 점검)
+            try:
+                res = {**res, **(s2(r, today) or {})}
+            except Exception:  # noqa: BLE001
+                pass
+        return r["ticker"], res
     by_t = {r["ticker"]: r for r in rows}
     with ThreadPoolExecutor(max_workers=4) as ex:
         futs = [ex.submit(work, r) for r in todo]
@@ -713,7 +737,9 @@ def run_scan(universe: list[dict], *, log=print, progress=None, prices=None, fet
                           bounce_mode)
         except Exception as e:  # noqa: BLE001
             r.update(t_verdict=None, t_reason=f"타이밍 계산 오류: {e}"[:80])
-    for r in rows:
+    for r in rows:                                       # 위험 점검 → '지금 매수 구간'에서 뺄지 결정
+        mk = r.get("market")
+        r.update(quality.assess(r, price_df=prices.get(r["ticker"]), market=mk_dir.get(mk), today=today))
         r["action"] = action_of(r)
     for r in rows:
         r.pop("docs_for_ai", None)
@@ -734,7 +760,7 @@ def sort_result(df: pd.DataFrame):
     df = df.copy()
     df["investigated"] = df.get("investigated", pd.Series(False, index=df.index)).fillna(False).astype(bool)
     df["_o"] = df["verdict"].map({v: i for i, v in enumerate(VERDICT_ORDER)}).fillna(9)
-    df["_a"] = (df["action"] != BUY_NOW_ACTION).astype(int) if "action" in df else 1
+    df["_a"] = df["action"].map({BUY_NOW_ACTION: 0, BUY_RISK_ACTION: 1}).fillna(2) if "action" in df else 2
     return df.sort_values(["investigated", "_o", "_a", "score"], ascending=[False, True, True, False],
                           na_position="last").drop(columns=["_o", "_a"]).reset_index(drop=True)
 
@@ -774,7 +800,8 @@ def data_dir():
 SNAP_COLS = ["ticker", "name", "market", "price", "fy0_eps", "fy1_eps", "fy2_eps", "fy1_eps_90d", "fy2_eps_90d",
              "ttm_eps", "ntm_eps", "ntm_growth", "cum2", "ret_6m", "gap", "fair_value", "upside", "downside",
              "fy2_rev90", "cat_points", "cat_types", "cat_when", "score", "verdict", "ntm_chg30", "up30", "down30",
-             "t_verdict", "t_method", "t_entry", "t_stop", "action", "est_src", "fy1_end", "fy2_end"]
+             "t_verdict", "t_method", "t_entry", "t_stop", "action", "est_src", "fy1_end", "fy2_end",
+             "risk_keys", "risk_block"]
 
 
 def save_snapshot(res: pd.DataFrame, when: dt.datetime | None = None):
