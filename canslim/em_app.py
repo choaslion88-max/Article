@@ -374,6 +374,18 @@ class MomentumPanel(ttk.Frame):
             self._font = tkfont.Font(family=FONT[0], size=10, weight="bold")
         uitable.autosize(tree, tree.cols, allvals, self._font, floor=lambda key, w: w, cap=700)
 
+    def focus_ticker(self, ticker):
+        """🔍 전체 결과 표에서 그 종목을 골라 보여 준다 (종목 검색에서 호출). 없으면 False."""
+        tree = self.t_all
+        for iid, row in self.rowdata.get(tree, {}).items():
+            if row.get("ticker") == ticker:
+                self.nb.select(tree.master)
+                tree.selection_set(iid)
+                tree.focus(iid)
+                tree.see(iid)
+                return True
+        return False
+
     # ------------------------------------------------------------------ 메뉴·차트
     def _popup(self, e, tree):
         iid = tree.identify_row(e.y)

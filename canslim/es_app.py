@@ -26,6 +26,7 @@ import earnmom as em
 import earnscan
 import ei_app
 import em_app
+import es_search
 import health
 import inflection as ei
 import uitable
@@ -134,6 +135,7 @@ class App(tk.Tk):
         self.combo = pd.DataFrame()
         self.rows: dict = {}
         self.health: list = []
+        self.search_win = None
         self._build()
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self.after(100, self._poll)
@@ -145,6 +147,13 @@ class App(tk.Tk):
         top.pack(fill="x")
         prog = ttk.Frame(self, padding=(8, 2))
         prog.pack(fill="x")
+        ttk.Label(prog, text="🔎 종목 검색").pack(side="left")
+        self.var_find = tk.StringVar()
+        self.ent_find = ttk.Entry(prog, textvariable=self.var_find, width=18)
+        self.ent_find.pack(side="left", padx=(6, 2))
+        self.ent_find.bind("<Return>", lambda e: self.open_search())
+        ttk.Button(prog, text="찾기", width=5, command=self.open_search).pack(side="left", padx=(0, 12))
+        self.bind("<Control-f>", lambda e: (self.ent_find.focus_set(), self.ent_find.select_range(0, "end")))
         self.pbar = ttk.Progressbar(prog, mode="determinate")
         self.pbar.pack(side="left", fill="x", expand=True)
         self.plabel = ttk.Label(prog, text="대기 중", width=52)
@@ -190,7 +199,7 @@ class App(tk.Tk):
         self.menu.add_command(label="🔎 야후 애널리스트 전망 페이지", command=lambda: self._web("yahoo"))
         self.menu.add_command(label="🌐 네이버금융 / Finviz", command=lambda: self._web("home"))
         self.log("스캔 한 번으로 실적 모멘텀(전망치 상향)과 실적 변곡점(미래 이익·촉매)을 함께 계산합니다. "
-                 "종목 더블클릭 = 차트·상세, 오른쪽 클릭 = 메뉴.")
+                 "종목 더블클릭 = 차트·상세, 오른쪽 클릭 = 메뉴, 🔎 종목 검색(Ctrl+F) = 종목명·코드·초성으로 찾기.")
         self.log("※ 투자 참고용이며 투자 권유가 아닙니다. 점수·등급 기준은 검증된 값이 아니고, 촉매는 키워드로 찾으므로 원문을 확인하세요.")
 
     def _combo_tab(self):
@@ -284,7 +293,9 @@ class App(tk.Tk):
             webbrowser.open(f"https://finance.naver.com/item/main.naver?code={t[:6]}")
 
     def _chart(self):
-        r = self._sel()
+        self._chart_row(self._sel())
+
+    def _chart_row(self, r):
         if not r:
             return
         t = r.get("ticker")
@@ -307,6 +318,100 @@ class App(tk.Tk):
             chart.open_window(self, df, info, self.bench.get("US" if mk == "US" else mk))
         except Exception:  # noqa: BLE001
             messagebox.showerror("차트 오류", traceback.format_exc())
+
+    # ------------------------------------------------------------------ 🔎 종목 검색
+    def open_search(self, query=None):
+        """검색 창을 연다(이미 열려 있으면 그 창에서 다시 찾는다)."""
+        q = self.var_find.get().strip() if query is None else query
+        if self.search_win is not None and self.search_win.winfo_exists():
+            self.search_win.set_query(q)
+            self.search_win.lift()
+            self.search_win.entry.focus_set()
+        else:
+            self.search_win = es_search.SearchWindow(self, q)
+        return self.search_win
+
+    def search_index(self):
+        """검색용 종목 한 줄 목록 — 결과가 바뀔 때만 다시 만든다."""
+        out = self.out
+        key = None if out is None else (id(out["em"]), id(out["ei"]), id(out["combo"]))
+        if getattr(self, "_idx_key", ()) != key:
+            self._idx, self._idx_key = earnscan.index(out), key
+        return self._idx
+
+    def chart_ticker(self, ticker):
+        if self.out is not None:
+            self._chart_row(earnscan.brief(ticker, self.out))
+
+    def show_in_table(self, where, ticker):
+        """검색한 종목을 결과 표에서 골라 보여 준다. where = combo | em | ei"""
+        ok = False
+        if where == "combo":
+            iid = next((k for k, r in self.rows.items() if r.get("ticker") == ticker), None)
+            if iid:
+                self.nb.select(0)
+                self.t_combo.selection_set(iid)
+                self.t_combo.focus(iid)
+                self.t_combo.see(iid)
+                ok = True
+        elif where == "em":
+            ok = self.mom.focus_ticker(ticker)
+            if ok:
+                self.nb.select(self.mom)
+        elif where == "ei":
+            ok = self.inf.focus_ticker(ticker)
+            if ok:
+                self.nb.select(self.inf)
+        if ok:
+            self.lift()
+        else:
+            self.log(f"{ticker}: 그 표에는 없는 종목입니다.")
+        return ok
+
+    def lookup(self, stock, done=None):
+        """스캔 결과에 없는 종목 하나를 지금 조회해 결과 표에 넣는다. 시작했으면 True. done(성공 여부, 안내 문구)"""
+        if self.out is None:
+            messagebox.showinfo("알림", "먼저 '▶ 스캔 시작'을 한 번 하세요.\n\nRS·업종 PER·적정가치는 다른 종목과 비교해 정하므로 "
+                                "비교할 스캔 결과가 있어야 합니다.", parent=self.search_win or self)
+            return False
+        if self.busy:
+            messagebox.showinfo("알림", "스캔(또는 다른 종목 조회)이 진행 중입니다. 끝난 뒤 다시 눌러 주세요.",
+                                parent=self.search_win or self)
+            return False
+        self.busy = True
+        self.btn.configure(state="disabled")
+        ce, ci = self.save_settings()
+        out = self.out
+        label = stock.get("name") or stock["ticker"]
+        self.plabel.configure(text=f"{label} 조회 중…")
+        self.log(f"🔎 {label} ({stock['ticker']}) — 이 종목만 조회합니다 (가격 · 전망치 · 공시).")
+
+        def work():
+            log = lambda m: self.q.put(("log", m))  # noqa: E731
+            try:
+                patch, msg = earnscan.lookup(stock, out, dict(ce), dict(ci), log=log)
+            except Exception:  # noqa: BLE001
+                patch, msg = None, "조회 중 오류가 났습니다.\n" + traceback.format_exc()
+            self.q.put(("call", lambda: self._lookup_done(out, patch, msg, done)))
+        threading.Thread(target=work, daemon=True).start()
+        return True
+
+    def _lookup_done(self, out, patch, msg, done):
+        if patch and out is self.out:
+            self.out.update(patch)
+            self._refresh_tables()
+        self._idle(msg.split(" — ")[0] if patch else "조회 실패")
+        self.log(msg)
+        if done:
+            done(patch is not None, msg)
+
+    def _refresh_tables(self):
+        """self.out 으로 세 탭의 표를 다시 채운다 (안내 창 없이)."""
+        out = self.out
+        self.prices, self.bench = out["prices"], out["bench"]
+        self.mom.show(out["em"], None, out["top"])
+        self.inf.show(out["ei"])
+        self._fill_combo(out["combo"])
 
     # ------------------------------------------------------------------ 로그·큐
     def log(self, msg):
@@ -417,6 +522,8 @@ class App(tk.Tk):
         msg += ("\n\n※ '종합'은 두 판정을 나란히 보여 주는 표시입니다. 자세한 근거는 📊·🚀 탭을 보세요."
                 "\n※ 후보는 '사라'가 아니라 조사할 종목입니다. 촉매 원문과 전망치 추이를 직접 확인하세요.")
         messagebox.showinfo("스캔 결과", msg)
+        if self.search_win is not None and self.search_win.winfo_exists():
+            self.search_win.search()                              # 열려 있는 검색 창도 새 결과로
 
     def momentum_changed(self, em_res, status):
         """모멘텀 탭에서 '조건 다시 적용'을 눌렀을 때 — 종합 표를 새 등급으로 다시 만든다."""
@@ -481,6 +588,19 @@ HELP = f"""[이 프로그램] 실적 모멘텀 스크리너와 실적 변곡점 
 [종목 범위] 상단에서 국장(시총 상위 N)·미장(S&P500, +나스닥100, +중형주 S&P400, +소형주 S&P600)을 고릅니다.
  두 전략이 같은 목록을 씁니다. 변곡점의 '📡 이벤트 먼저 찾기'로 추가된 목록 밖 종목은 변곡점에만 나옵니다.
 
+[🔎 종목 검색] 상단 검색창(Ctrl+F)에 종목명·코드·티커·초성을 넣고 Enter.
+ · 찾는 방법: 종목명 일부(삼성, 전자) · 국장 종목코드(005930) · 미장 티커(NVDA, BRK.B) · 영문 회사명(nvidia) · 초성(ㅅㅅㅈㅈ)
+   미장 종목은 한글 이름(엔비디아)으로는 찾지 못합니다.
+ · 스캔 결과에 있는 종목: ⭐ 종합 판단, 🚀 변곡점 판정·사유, 📊 모멘텀 등급·점수·AAII 미충족 사유, ⏱ 매수 타이밍을 한 화면에 보여 줍니다.
+   ⭐ 종합 표에 없는 종목(두 전략 모두 후보가 아닌 종목)도 "왜 후보가 아닌지"를 여기서 볼 수 있습니다.
+   아래 버튼으로 차트를 열거나 각 탭의 표에서 그 종목 줄로 바로 갈 수 있습니다.
+ · 스캔 결과에 없는 종목('스캔 밖'): '🔄 이 종목 지금 조회'를 누르면 그 종목만 받아서 두 전략으로 판정합니다(보통 10초~1분).
+   RS·업종 PER·적정가치처럼 다른 종목과 비교하는 값은 이번에 스캔한 종목들과 견주어 계산하므로, 먼저 스캔을 한 번 해야 합니다.
+   같은 시장 종목을 30개 이상 스캔하지 않았으면 RS는 비워 둡니다(예: 국장만 스캔하고 미장 종목 조회).
+   조회한 종목은 결과 표에 들어가지만 추적 목록·스냅샷에는 기록하지 않고, 다음 전체 스캔 때는 다시 빠집니다.
+ · 전체 종목 목록 = 국장 전 종목(보통주) + 미장 S&P500·나스닥100·S&P400·S&P600. 그 밖의 미장 종목(예: TSM)은 티커를 그대로 넣으면 조회합니다.
+   우선주·ETF·스팩·리츠는 목록에서 제외돼 있습니다.
+
 [속도] 종목당 Yahoo 요청 1번으로 전망치·실적 이력·기업 정보를 함께 받습니다(미장은 손익계산서 2번 추가, 분기마다 한 번).
  받은 데이터는 저장해 두고 재사용합니다 ('저장 데이터 재사용' 체크, 🗑 비우기).
 
@@ -523,6 +643,30 @@ def selftest():
             a.inf.show(ei_res)
             a._fill_combo(combo)
             assert len(a.t_combo.get_children()) > 0 and len(a.mom.t_all.get_children()) == 6
+            # 🔎 종목 검색: 스캔 결과에서 찾기 → 상세 → 표에서 보기 → 스캔에 없는 종목 한 개 조회
+            a.out = {"em": em_res, "ei": ei_res, "prices": prices, "bench": {}, "combo": combo, "universe": uni, "top": 5}
+            earnscan._listing[:] = uni + [{"ticker": "NEW", "code": "NEW", "name": "새종목", "market": "US"}]
+            w = a.open_search("ㅌㅅㅌ3")                                        # 초성 + 숫자
+            kids = w.tree.get_children()
+            assert len(kids) == 1 and w.items[kids[0]]["ticker"] == "T3", [w.items[k]["ticker"] for k in kids]
+            w._selected()
+            assert "종합 판단" in w.txt.get("1.0", "end") and "실적 모멘텀" in w.txt.get("1.0", "end")
+            assert a.show_in_table("em", "T3") and a.show_in_table("ei", "T3")
+            assert a.mom.rowdata[a.mom.t_all][a.mom.t_all.selection()[0]]["ticker"] == "T3"
+            patch, msg = earnscan.lookup({"ticker": "NEW", "name": "새종목", "market": "US"}, a.out, {"top": 5}, {},
+                                         log=lambda m: None, fetch_em=f_em, fetch_ei=f_ei, manual=[],
+                                         prices={"NEW": px}, today=dt.date(2026, 11, 30),
+                                         collect_fn=lambda r, **k: {"cat_points": 22.0, "cat_summary": "[신제품] 자체 점검",
+                                                                    "evidence": [], "negatives": [], "cat_neg": "-"})
+            assert patch is not None, msg
+            a._lookup_done(a.out, patch, msg, None)
+            assert len(a.mom.t_all.get_children()) == 7 and a.show_in_table("em", "NEW")
+            w.set_query("새종목")
+            kids = w.tree.get_children()
+            assert len(kids) == 1 and w.items[kids[0]]["looked_up"], [w.items[k] for k in kids]
+            w._selected()
+            assert "검색으로 따로 조회한 종목" in w.txt.get("1.0", "end")
+            w._chart()
         errs = []
 
         def safe_fill():

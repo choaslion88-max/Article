@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import datetime as dt
 import os
+import threading
 
 import pandas as pd
 
@@ -44,6 +45,21 @@ def _stop_now(now, stop, price):
     return stop if now and stop is not None and price is not None and stop < price else None
 
 
+def _timing(a, b):
+    """매수 타이밍: 모멘텀 결과가 있으면 그 판정, 없으면(이벤트 탐색 등으로 변곡점에만 있는 종목) 변곡점 쪽 판정."""
+    src = a if a is not None else b
+    timing = _get(a, "verdict") if a is not None else _get(b, "t_verdict")
+    now = timing == em.NOW_BUY
+    return {
+        "timing": timing or "-", "timing_reason": _get(a, "verdict_reason") or _get(b, "t_reason", "-"),
+        "method": _get(a, "method") or _get(b, "t_method", "-"),
+        "zone_lo": _get(a, "zone_lo") if a is not None else _get(b, "t_zone_lo"),
+        "zone_hi": _get(a, "zone_hi") if a is not None else _get(b, "t_zone_hi"),
+        # 차트 손절가는 '지금 매수 구간'일 때만 (대기 종목의 손절가는 앞으로 살 자리 기준이라 현재가보다 높을 수 있음)
+        "stop": _stop_now(now, _get(a, "timing_stop") if a is not None else _get(b, "t_stop"), _get(src, "price")),
+    }
+
+
 def combine(em_res: pd.DataFrame, ei_res: pd.DataFrame):
     """두 결과를 종목별로 묶어 종합 표를 만든다. 반환 DataFrame (종합 판단 순서로 정렬)."""
     e = {r["ticker"]: r for r in em_res.to_dict("records")} if em_res is not None and not em_res.empty else {}
@@ -57,8 +73,8 @@ def combine(em_res: pd.DataFrame, ei_res: pd.DataFrame):
         mom_ok = a is not None and not _get(a, "fetch_failed", False) and (aaii or (ms is not None and ms >= MOM_OK_SCORE))
         iv = _get(b, "verdict")
         inf_buy = iv == ei.BUY
-        timing = _get(a, "verdict") if a is not None else _get(b, "t_verdict")
-        now = timing == em.NOW_BUY
+        tm = _timing(a, b)
+        now = tm["timing"] == em.NOW_BUY
         if inf_buy and mom_ok:
             combo, order = (BOTH_NOW, 0) if now else (BOTH_WAIT, 1)
         elif inf_buy and now:
@@ -85,13 +101,7 @@ def combine(em_res: pd.DataFrame, ei_res: pd.DataFrame):
             "grade": grade, "em_score": ms, "aaii": aaii, "fy1_rev30": _get(a, "fy1_rev30"),
             "fy2_rev30": _get(a, "fy2_rev30"), "grade_reason": _get(a, "grade_reason", "-"),
             "data_txt": _get(a, "data_txt", "-"), "rs": _get(a, "rs"),
-            # 매수 타이밍 (같은 판정)
-            "timing": timing or "-", "timing_reason": _get(a, "verdict_reason") or _get(b, "t_reason", "-"),
-            "method": _get(a, "method") or _get(b, "t_method", "-"),
-            "zone_lo": _get(a, "zone_lo") if a is not None else _get(b, "t_zone_lo"),
-            "zone_hi": _get(a, "zone_hi") if a is not None else _get(b, "t_zone_hi"),
-            # 차트 손절가는 '지금 매수 구간'일 때만 (대기 종목의 손절가는 앞으로 살 자리 기준이라 현재가보다 높을 수 있음)
-            "stop": _stop_now(now, _get(a, "timing_stop") if a is not None else _get(b, "t_stop"), _get(src, "price")),
+            **tm,                                                    # 매수 타이밍 (같은 판정)
             "review_line": _get(b, "review_line"),
             "sector": _get(src, "sector"), "industry": _get(src, "industry"),
         })
@@ -171,18 +181,24 @@ def settings():
     return ce, ci
 
 
+def _opts(ce: dict, ci: dict):
+    return {"aaii": {k: ce[k] for k in ("min_rev", "min_analysts", "down_scope") if k in ce},
+            "trend": {k: ce[k] for k in ("trend_on", "above_200", "min_rs") if k in ce},
+            "top": int(ce.get("top") or 30), "bounce_mode": ce.get("bounce_mode"), "sec_ua": ci.get("sec_ua"),
+            "ai": {"on": bool(ci.get("ai_on")), "key": ci.get("ai_key"), "model": ci.get("ai_model"),
+                   "max": ci.get("ai_max")}}
+
+
 def scan_all(ce: dict, ci: dict, log=print, progress=None):
     """설정대로 통합 스캔 + 스냅샷·추적 기록·데이터 점검. 반환 dict."""
     uni = load_universe(ci, log)
     log(f"총 {len(uni)}종목 — 전망치 조회 후 상위 종목의 공시·리포트를 읽습니다.")
     bench = load_bench(log)
-    top = int(ce.get("top") or 30)
+    o = _opts(ce, ci)
+    top = o["top"]
     em_res, ei_res, prices, combo = run(
-        uni, aaii={k: ce[k] for k in ("min_rev", "min_analysts", "down_scope") if k in ce},
-        trend={k: ce[k] for k in ("trend_on", "above_200", "min_rs") if k in ce}, top=top,
-        bounce_mode=ce.get("bounce_mode"), top_n=int(ci.get("top_n") or 40), discover=bool(ci.get("discover")),
-        sec_ua=ci.get("sec_ua"),
-        ai={"on": bool(ci.get("ai_on")), "key": ci.get("ai_key"), "model": ci.get("ai_model"), "max": ci.get("ai_max")},
+        uni, aaii=o["aaii"], trend=o["trend"], top=top, bounce_mode=o["bounce_mode"],
+        top_n=int(ci.get("top_n") or 40), discover=bool(ci.get("discover")), sec_ua=o["sec_ua"], ai=o["ai"],
         markets={m for m, on in (("KR", ci.get("kr")), ("US", ci.get("us"))) if on}, bench=bench, log=log,
         progress=progress)
     warns = health.check("earnings", uni, prices, em_res, bench)
@@ -208,3 +224,211 @@ def summary(out: dict):
             "변곡점 후보": int((v == ei.BUY).sum()), "변곡점 🟢": int((a == ei.BUY_NOW_ACTION).sum()),
             "모멘텀 등급": " ".join(f"{k}{int(g.get(k, 0))}" for k in ("S", "A", "B", "C", "대기")),
             "AAII 충족": int(em_res["aaii_pass"].sum()) if not em_res.empty else 0}
+
+
+# ======================================================================
+# 종목 검색 — 스캔 결과에서 찾기 · 스캔에 없는 종목은 한 종목만 지금 조회
+# ======================================================================
+NO_COMBO = "해당 없음"
+_listing: list = []
+_listing_lock = threading.Lock()
+
+
+def index(out: dict | None):
+    """스캔 결과에 있는 모든 종목을 검색용 한 줄로. 반환 [{ticker, code, name, market, yname, combo, ...}]"""
+    if not out:
+        return []
+    em_res, ei_res, combo = out.get("em"), out.get("ei"), out.get("combo")
+    e = {r["ticker"]: r for r in em_res.to_dict("records")} if em_res is not None and not em_res.empty else {}
+    i = {r["ticker"]: r for r in ei_res.to_dict("records")} if ei_res is not None and not ei_res.empty else {}
+    c = {r["ticker"]: r for r in combo.to_dict("records")} if combo is not None and not combo.empty else {}
+    looked = set(out.get("looked_up") or [])
+    rows = []
+    for t in dict.fromkeys(list(c) + list(e) + list(i)):
+        a, b = e.get(t), i.get(t)
+        src = a if a is not None else b
+        rows.append({
+            "ticker": t, "code": _get(src, "code", t), "name": _get(src, "name", t), "market": _get(src, "market", "-"),
+            "yname": _get(a, "yname") or _get(b, "yname") or "", "price": _get(src, "price"),
+            "combo": c[t]["combo"] if t in c else NO_COMBO,
+            "ei_verdict": _get(b, "verdict", "-"), "ei_score": _get(b, "score"),
+            "grade": _get(a, "grade", "-"), "em_score": _get(a, "score"), "timing": _timing(a, b)["timing"],
+            "in_combo": t in c, "in_em": a is not None, "in_ei": b is not None,
+            "investigated": bool(_get(b, "investigated", False)), "looked_up": t in looked, "scanned": True})
+    return rows
+
+
+def listing(log=print):
+    """검색용 전체 종목 목록 — 국장 전 종목(보통주) + 미장 S&P500·나스닥100·S&P400·S&P600. 한 번 읽으면 기억한다."""
+    with _listing_lock:                               # 검색 창이 연달아 불러도 목록은 한 번만 읽는다
+        if not _listing:
+            _listing.extend(_load_listing(log))
+    return _listing
+
+
+def _load_listing(log):
+    import universe
+    quiet = lambda m: None  # noqa: E731
+    out, seen = [], set()
+    for load in (lambda: universe.load_kr(5000, log=quiet), lambda: universe.load_us(True, log=quiet),
+                 lambda: universe.load_us_ext(True, True, log=quiet)):
+        try:
+            items = load()
+        except Exception as ex:  # noqa: BLE001
+            log(f"종목 목록 일부를 읽지 못했습니다: {ex.__class__.__name__}")
+            items = []
+        for u in items:
+            if u["ticker"] not in seen:
+                seen.add(u["ticker"])
+                out.append({**u, "code": u.get("code") or u["ticker"]})
+    return out
+
+
+def outside(q: str, scanned: set, log=print, stocks=None, limit: int = 40):
+    """스캔 결과에 없는 종목 중 검색어에 맞는 것. 목록에 없는 미장 티커(예: TSM)는 티커 그대로 후보에 넣는다."""
+    import stocksearch
+    stocks = listing(log) if stocks is None else stocks
+    hits = [dict(s, scanned=False) for s in stocksearch.find(q, stocks, limit=limit + len(scanned))
+            if s["ticker"] not in scanned][:limit]
+    t = stocksearch.us_ticker(q)
+    known = scanned | {s["ticker"] for s in stocks}
+    if t and t not in known:                          # 이름으로 찾은 종목들 뒤에 둔다 (lg → LG전자 … 다음에 'LG 티커')
+        hits.append({"ticker": t, "code": t, "name": t, "market": "US", "scanned": False, "raw": True})
+    return hits
+
+
+def _fp(v, market):
+    return "-" if _m(v) else (f"{v:,.0f}" if market != "US" and v >= 1000 else f"{v:,.2f}")
+
+
+def _pc(v, digits=0):
+    return "-" if _m(v) else f"{v * 100:+.{digits}f}%"
+
+
+def _n(v):
+    return "-" if _m(v) else f"{v:.0f}"
+
+
+def _rows(ticker: str, out: dict):
+    """그 종목의 (모멘텀 행, 변곡점 행, 종합 행) — 없으면 None."""
+    def one(df):
+        if df is None or df.empty:
+            return None
+        return next(iter(df[df["ticker"] == ticker].to_dict("records")), None)
+    return one(out.get("em")), one(out.get("ei")), one(out.get("combo"))
+
+
+def brief(ticker: str, out: dict):
+    """차트 제목·가격선에 쓸 한 줄 (⭐ 종합 표에 없는 종목도). 스캔 결과에 없으면 None."""
+    a, b, c = _rows(ticker, out)
+    if c is not None:
+        return c
+    if a is None and b is None:
+        return None
+    src = a if a is not None else b
+    return {"ticker": ticker, "code": _get(src, "code", ticker), "name": _get(src, "name", ticker),
+            "market": _get(src, "market"), "price": _get(src, "price"), "combo": NO_COMBO, **_timing(a, b),
+            "fair_value": _get(b, "fair_value"), "review_line": _get(b, "review_line")}
+
+
+def card(ticker: str, out: dict):
+    """검색한 종목의 두 전략 판정을 한 화면 분량의 글로. 반환 [(문장, 태그)] — 태그 'h' = 제목, 'warn' = 주의."""
+    a, b, c = _rows(ticker, out)
+    if a is None and b is None:
+        return [("스캔 결과에 없는 종목입니다.", "warn")]
+    src = a if a is not None else b
+    mk = _get(src, "market", "-")
+    L = []
+    ind = " / ".join(x for x in (_get(src, "sector"), _get(src, "industry")) if isinstance(x, str) and x)
+    L.append((f"[{mk}] {_get(src, 'name', ticker)} ({_get(src, 'code', ticker)})   현재가 {_fp(_get(src, 'price'), mk)}"
+              + (f"   {ind}" if ind else ""), "h"))
+    if ticker in (out.get("looked_up") or []):
+        L.append(("검색으로 따로 조회한 종목입니다 — RS·업종 PER·적정가치는 이번에 스캔한 종목들과 비교한 값입니다.", "warn"))
+    L.append(("", None))
+    L.append((f"⭐ 종합 판단: {c['combo']}" if c else
+              f"⭐ 종합 판단: {NO_COMBO} — 변곡점 후보도, 모멘텀 후보(AAII 충족 · {em.GRADE_C_MIN}점↑ · 점수 상위)도 아니어서 ⭐ 종합 표에는 없습니다.",
+              "h"))
+    L.append(("", None))
+    # 변곡점
+    if b is None:
+        L.append(("🚀 실적 변곡점: 결과 없음 (이 종목은 변곡점 스캔 대상이 아니었습니다)", "h"))
+    else:
+        L.append((f"🚀 실적 변곡점: {_get(b, 'verdict', '-')} · 총점 {_n(_get(b, 'score'))}점"
+                  + ("" if _get(b, "investigated", False) else "   (촉매 조사 안 함 — 정량 점수 상위가 아니어서)"), "h"))
+        if _get(b, "error"):
+            L.append((f"   ⚠ 조회 오류: {_get(b, 'error')}", "warn"))
+        L.append((f"   판정 사유: {_get(b, 'verdict_reason', '-')}", None))
+        g = "흑자 전환" if _get(b, "turnaround", False) else _pc(_get(b, "ntm_growth"))
+        L.append((f"   향후 4분기 EPS 증가율 {g} · 적정가치 {_fp(_get(b, 'fair_value'), mk)} (상승 여력 {_pc(_get(b, 'upside'))})"
+                  f" · 정량 점수 {_n(_get(b, 'quant'))}", None))
+        L.append((f"   핵심 촉매: {_get(b, 'cat_summary', '-')}", None))
+    L.append(("", None))
+    # 모멘텀
+    if a is None:
+        L.append(("📊 실적 모멘텀: 결과 없음 (이벤트 탐색·내 촉매로 변곡점 쪽에만 들어온 종목)", "h"))
+    else:
+        g = _get(a, "grade", "-")
+        L.append((f"📊 실적 모멘텀: 등급 {g}" + (f" ({_get(a, 'grade_reason')})" if _get(a, "grade_reason") else
+                                              " (후보 아님)" if g == "-" else "") + f" · 점수 {_n(_get(a, 'score'))}점", "h"))
+        if _get(a, "error"):
+            L.append((f"   ⚠ 조회 오류: {_get(a, 'error')} — 잠시 뒤 다시 스캔하면 대부분 해결됩니다.", "warn"))
+        L.append((f"   점수 내역: {_get(a, 'score_detail', '-')}", None))
+        L.append(("   AAII 5% 상향: " + ("✔ 충족" if _get(a, "aaii_pass", False) else
+                                       f"✘ 미충족 — {_get(a, 'aaii_fail') or '-'}"), None))
+        L.append((f"   올해 전망 30일 {_pc(_get(a, 'fy1_rev30'), 1)} · 내년 전망 30일 {_pc(_get(a, 'fy2_rev30'), 1)}"
+                  f" · 애널리스트 {_n(_get(a, 'analysts'))}명 · RS {_n(_get(a, 'rs'))}"
+                  + (f" ({_get(a, 'rs_note')})" if _get(a, "rs_note") else ""), None))
+        L.append((f"   전망치 데이터 검증: {_get(a, 'data_txt', '-')}", None))
+    L.append(("", None))
+    # 타이밍
+    tm = _timing(a, b)
+    L.append((f"⏱ 매수 타이밍: {tm['timing']}", "h"))
+    L.append((f"   사유: {tm['timing_reason'] or '-'}", None))
+    if not _m(tm["zone_lo"]) and not _m(tm["zone_hi"]):
+        L.append((f"   매수 방식 {tm['method']} · 매수 구간 {_fp(tm['zone_lo'], mk)} ~ {_fp(tm['zone_hi'], mk)}"
+                  + (f" · 손절가(차트) {_fp(tm['stop'], mk)}" if not _m(tm["stop"]) else ""), None))
+    L.append(("", None))
+    L.append(("※ 후보·등급은 '사라'가 아니라 조사할 종목이라는 표시입니다. 자세한 근거는 아래 버튼으로 각 표에서 확인하세요.", None))
+    return L
+
+
+def lookup(stock: dict, out: dict, ce: dict, ci: dict, log=print, progress=None, *, fetch_em=None, fetch_ei=None,
+           collect_fn=None, today=None, prices=None, manual=None):
+    """스캔 결과에 없는 종목 하나를 지금 조회한다 (전체를 다시 스캔하지 않음).
+    RS 백분위·업종 PER·적정가치처럼 다른 종목과 비교해 정하는 값은 이미 스캔한 종목들과 견주어 계산한다.
+    반환 (바꿀 결과 dict 또는 None, 안내 문구). out 은 건드리지 않는다 — 화면 쪽에서 out.update(patch) 한다."""
+    stock = {**stock}
+    t = stock["ticker"]
+    stock.setdefault("code", t[:6] if t[:6].isdigit() else t)
+    stock.setdefault("name", t)
+    o = _opts(ce, ci)
+    if manual is None:
+        import catalyst as cat
+        manual = cat.load_manual()
+    manual = [m for m in manual if str(m.get("ticker", "")).upper() == t.upper()]
+    em_prev, ei_prev, bench = out["em"], out["ei"], out.get("bench") or {}
+    with datacache.session():
+        em_new, pr = em.run_scan([stock], aaii=o["aaii"], trend=o["trend"], log=log, progress=progress, prices=prices,
+                                 fetch_fn=fetch_em, bench=bench, top_n=o["top"], bounce_mode=o["bounce_mode"],
+                                 peers=em_prev)
+        df = pr.get(t)
+        if df is None or not len(df):
+            return None, (f"'{t}' 의 가격 데이터를 찾지 못했습니다. 티커(코드)가 맞는지 확인하세요 "
+                          "(미장은 Yahoo 티커 — 예: TSM, BRK-B).")
+        ei_new, pr = ei.run_scan([stock], log=log, progress=progress, prices=pr, fetch_fn=fetch_ei, top_n=1,
+                                 manual=manual, discover=False, sec_ua=o["sec_ua"], ai=o["ai"], today=today,
+                                 collect_fn=collect_fn, markets=None, bench=bench, bounce_mode=o["bounce_mode"],
+                                 price_period=em.PRICE_PERIOD, fill_prices=True, peers=ei_prev)
+
+    def merge(prev, new):
+        if prev is None or prev.empty:
+            return new
+        return pd.concat([prev[prev["ticker"] != t], new], ignore_index=True)
+    # 등급(점수 순위)을 전체 종목 기준으로 다시 매긴다 — '조건 다시 적용'과 같은 계산
+    em_all = em.apply_rules(merge(em_prev, em_new).to_dict("records"), o["aaii"], o["trend"], o["top"])
+    ei_all = ei.sort_result(merge(ei_prev, ei_new))
+    name = next(iter(em_all[em_all["ticker"] == t]["name"]), t)
+    patch = {"em": em_all, "ei": ei_all, "prices": {**out["prices"], **{k: v for k, v in pr.items() if v is not None}},
+             "combo": combine(em_all, ei_all), "looked_up": list(dict.fromkeys(list(out.get("looked_up") or []) + [t]))}
+    return patch, f"{name} ({t}) 조회 완료 — 결과 표에 넣었습니다 (다음 전체 스캔 때는 다시 빠집니다)."
+

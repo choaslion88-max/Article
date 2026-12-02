@@ -107,3 +107,121 @@ def test_run_shares_prices_and_downloads_only_extras(monkeypatch):
     assert ei_res.set_index("ticker").loc["T3", "verdict"] == ei.BUY
     assert c.loc["T3", "combo"] in (earnscan.BOTH_NOW, earnscan.BOTH_WAIT)         # AAII 충족 + 변곡점 후보
     assert combo["combo"].iloc[0].startswith("⭐")                                  # 둘 다 충족이 맨 위
+
+
+# ---------------------------------------------------------------- 종목 검색
+def _scan_fixture(monkeypatch, n=40):
+    """미장 n종목을 스캔한 결과(out)와, 그때 쓴 가짜 조회 함수들."""
+    import screener
+    uni = [{"ticker": f"T{k:02d}", "code": f"T{k:02d}", "name": f"테스트{k:02d}", "market": "US"} for k in range(n)]
+    px = {u["ticker"]: _px(np.linspace(100, 98 + k * 0.2, 8)) for k, u in enumerate(uni)}
+    px["NEW"] = _px(np.linspace(100, 120, 8))                 # 최근 가장 강한 종목
+    px["WEAK"] = _px(np.linspace(100, 60, 8))                 # 최근 가장 약한 종목
+    calls = []
+
+    def dl(tickers, period="2y", **kw):
+        calls.append(tuple(tickers))
+        return {t: px[t] for t in tickers if t in px}
+    monkeypatch.setattr(screener, "download_prices", dl)
+
+    def fetch_em(items, progress=None):
+        return {u["ticker"]: {"ticker": u["ticker"], "fy1_eps": 5.5, "fy1_eps_30d": 5.0, "fy2_eps": 6.6, "fy2_eps_30d": 6.0,
+                              "fy1_up30": 5, "fy1_down30": 0, "fy2_up30": 5, "fy2_down30": 0, "fy1_analysts": 10,
+                              "fy2_analysts": 10, "q_growth": 0.3, "surprise_last": 0.12, "surprise_beats": 4,
+                              "fcf": 1e9, "de_ratio": 50.0, "sector": "Tech", "pe_fwd": 20.0,
+                              "yname": "New Corp" if u["ticker"] == "NEW" else None} for u in items}
+
+    def fetch_ei(items, progress=None):
+        return {u["ticker"]: {"ticker": u["ticker"], "fy0_eps": 1.0, "fy1_eps": 2.0, "fy2_eps": 3.5, "ttm_eps": 1.2,
+                              "fy2_eps_90d": 3.0, "fy1_eps_90d": 1.8, "fy1_eps_30d": 1.9, "fy2_eps_30d": 3.3,
+                              "fy1_analysts": 10, "fy2_analysts": 10, "industry": "X", "sector": "Tech",
+                              "fy_end_ts": dt.datetime(2025, 12, 31).timestamp()} for u in items}
+    collect = lambda r, **k: {"cat_points": 25.0, "cat_summary": "[신제품] test", "evidence": [], "negatives": [],  # noqa: E731
+                              "cat_neg": "-"}
+    kw = dict(fetch_em=fetch_em, fetch_ei=fetch_ei, collect_fn=collect, today=dt.date(2026, 11, 30))
+    em_res, ei_res, prices, combo = earnscan.run(uni, top=5, top_n=3, manual=[], markets={"US"}, log=lambda m: None, **kw)
+    out = {"em": em_res, "ei": ei_res, "prices": prices, "bench": {}, "combo": combo, "universe": uni, "top": 5}
+    return out, kw, calls
+
+
+def test_index_lists_every_scanned_stock(monkeypatch):
+    out, _, _ = _scan_fixture(monkeypatch, n=12)
+    idx = earnscan.index(out)
+    assert {r["ticker"] for r in idx} == {u["ticker"] for u in out["universe"]} and len(idx) == 12
+    in_combo = set(out["combo"]["ticker"])
+    for r in idx:
+        assert r["scanned"] and r["in_em"] and r["in_ei"] and r["in_combo"] == (r["ticker"] in in_combo)
+        assert (r["combo"] == earnscan.NO_COMBO) == (r["ticker"] not in in_combo)
+    assert earnscan.index(None) == [] and earnscan.index({"em": pd.DataFrame(), "ei": pd.DataFrame(), "combo": None}) == []
+
+
+def test_card_explains_both_strategies(monkeypatch):
+    out, _, _ = _scan_fixture(monkeypatch, n=12)
+    t = out["universe"][0]["ticker"]
+    text = "\n".join(s for s, _ in earnscan.card(t, out))
+    for part in ("⭐ 종합 판단", "🚀 실적 변곡점", "📊 실적 모멘텀", "⏱ 매수 타이밍", "AAII 5% 상향", "판정 사유", "테스트00"):
+        assert part in text, part
+    assert earnscan.card("없는종목", out)[0][1] == "warn"
+
+
+def test_outside_finds_unscanned_and_raw_ticker():
+    stocks = [{"ticker": "005930.KS", "code": "005930", "name": "삼성전자", "market": "KOSPI"},
+              {"ticker": "006400.KS", "code": "006400", "name": "삼성SDI", "market": "KOSPI"},
+              {"ticker": "NVDA", "code": "NVDA", "name": "Nvidia", "market": "US"}]
+    got = earnscan.outside("삼성", {"005930.KS"}, stocks=stocks)
+    assert [s["name"] for s in got] == ["삼성SDI"] and got[0]["scanned"] is False      # 이미 스캔한 종목은 빼고
+    raw = earnscan.outside("tsm", set(), stocks=stocks)
+    assert raw[0]["ticker"] == "TSM" and raw[0]["raw"] and raw[0]["market"] == "US"   # 목록에 없는 미장 티커
+    more = stocks + [{"ticker": "003550.KS", "code": "003550", "name": "LG", "market": "KOSPI"}]
+    lg = earnscan.outside("lg", set(), stocks=more)
+    assert [s["ticker"] for s in lg] == ["003550.KS", "LG"] and lg[-1]["raw"]         # 이름으로 찾은 종목이 먼저
+    assert all(not s.get("raw") for s in earnscan.outside("nvda", set(), stocks=stocks))   # 목록에 있으면 그대로
+    assert earnscan.outside("nvda", {"NVDA"}, stocks=stocks) == []                    # 스캔했으면 후보 없음
+
+
+def test_lookup_adds_one_stock_using_scanned_peers(monkeypatch):
+    out, kw, calls = _scan_fixture(monkeypatch)
+    before_em, before_ei = out["em"].copy(), out["ei"].copy()
+    calls.clear()
+    patch, msg = earnscan.lookup({"ticker": "NEW", "market": "US"}, out, {"top": 5}, {}, log=lambda m: None,
+                                 manual=[], **kw)
+    assert calls == [("NEW",)]                                             # 가격은 그 종목만 받는다
+    assert patch is not None and "NEW" in msg and "New Corp" in msg        # 이름은 Yahoo 이름으로 채움
+    assert out["em"].equals(before_em) and out["ei"].equals(before_ei)     # 원래 결과는 그대로 (화면에서 바꿔 끼움)
+    em2, ei2 = patch["em"].set_index("ticker"), patch["ei"].set_index("ticker")
+    assert len(em2) == len(before_em) + 1 and len(ei2) == len(before_ei) + 1 and "NEW" in patch["prices"]
+    assert patch["looked_up"] == ["NEW"]
+    # RS = 이미 스캔한 40종목 사이에서의 백분위 — 가장 강한 종목이므로 최상위 (혼자 계산했다면 의미 없는 값)
+    assert em2.loc["NEW", "rs"] >= 95
+    # 업종 PER 중앙값·적정가치도 스캔한 종목들과 함께 계산
+    assert abs(em2.loc["NEW", "pe_sector"] - before_em["pe_sector"].iloc[0]) < 1.0      # 혼자였다면 비교 종목 부족으로 빈 값
+    assert not pd.isna(ei2.loc["NEW", "fair_value"])
+    assert bool(ei2.loc["NEW", "investigated"])                            # 찾은 종목은 촉매까지 조사
+    # 기존 종목의 값은 바뀌지 않는다
+    for t in ("T00", "T20", "T39"):
+        assert em2.loc[t, "rs"] == before_em.set_index("ticker").loc[t, "rs"]
+        assert em2.loc[t, "score"] == before_em.set_index("ticker").loc[t, "score"]
+    out.update(patch)
+    assert any(r["ticker"] == "NEW" and r["looked_up"] for r in earnscan.index(out))
+    assert "검색으로 따로 조회한 종목" in "\n".join(s for s, _ in earnscan.card("NEW", out))
+    # 약한 종목은 RS 가 최하위로 나온다
+    patch2, _ = earnscan.lookup({"ticker": "WEAK", "market": "US"}, out, {"top": 5}, {}, log=lambda m: None,
+                                manual=[], **kw)
+    assert patch2["em"].set_index("ticker").loc["WEAK", "rs"] <= 5 and patch2["looked_up"] == ["NEW", "WEAK"]
+    # 다시 조회해도 중복되지 않는다
+    patch3, _ = earnscan.lookup({"ticker": "NEW", "market": "US"}, {**out, **patch2}, {"top": 5}, {},
+                                log=lambda m: None, manual=[], **kw)
+    assert (patch3["em"]["ticker"] == "NEW").sum() == 1 and (patch3["ei"]["ticker"] == "NEW").sum() == 1
+
+
+def test_lookup_unknown_ticker_and_few_peers(monkeypatch):
+    out, kw, _ = _scan_fixture(monkeypatch, n=6)
+    patch, msg = earnscan.lookup({"ticker": "NOPE", "market": "US"}, out, {"top": 5}, {}, log=lambda m: None,
+                                 manual=[], **kw)
+    assert patch is None and "가격 데이터를 찾지 못했습니다" in msg
+    # 비교할 같은 시장 종목이 너무 적으면(6개) RS 를 매기지 않고 그 이유를 남긴다 (혼자 99 가 되지 않게)
+    patch, _ = earnscan.lookup({"ticker": "NEW", "market": "US"}, out, {"top": 5}, {}, log=lambda m: None,
+                               manual=[], **kw)
+    row = patch["em"].set_index("ticker").loc["NEW"]
+    assert pd.isna(row["rs"]) and "RS 비교 불가" in row["rs_note"]
+    assert "RS 비교 불가" in "\n".join(s for s, _ in earnscan.card("NEW", {**out, **patch}))

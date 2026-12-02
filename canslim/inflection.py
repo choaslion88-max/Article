@@ -166,6 +166,15 @@ def fetch_one(ticker: str, market: str):
             rec["ttm_src"] = "실적 발표 이력"
     rec["sector"], rec["industry"] = info.get("sector"), info.get("industry")
     rec["currency"], rec["fin_currency"] = info.get("currency"), info.get("financialCurrency")
+    # 전망치(EPS) 통화 — Yahoo 전망치 표가 알려 주는 값. 재무제표 통화와 다를 수 있다
+    # (예: TSM 은 재무제표가 TWD 지만 전망치는 ADR 기준 USD, ASML 은 전망치가 EUR).
+    if fill:
+        rec["eps_ccy"] = "KRW"
+    elif tr is not None and "currency" in getattr(tr, "columns", []):
+        try:
+            rec["eps_ccy"] = str(tr["currency"].dropna().iloc[0])
+        except (IndexError, KeyError):
+            pass
     rec["yname"] = info.get("shortName") or info.get("longName")
     if market != "US":
         rec.update(_naver_kr(ticker[:6]))
@@ -280,8 +289,11 @@ def add_metrics(r: dict, today: dt.date | None = None):
     g = 1.0 if r["turnaround"] else r["ntm_growth"]
     r["growth_for_gap"] = None if g is None else min(g, 1.0)
     r["gap"] = None if r["growth_for_gap"] is None or _m(r.get("ret_6m")) else r["growth_for_gap"] - r["ret_6m"]
-    r["fx_mismatch"] = bool(r.get("currency") and r.get("fin_currency") and r["currency"] != r["fin_currency"]
-                            and r.get("market") == "US")
+    # 주가와 전망치의 통화가 다르면 PER·적정가치를 계산하지 않는다. 전망치 통화를 알면 그것으로, 모르면 재무제표 통화로 판단.
+    ec = r.get("eps_ccy") if isinstance(r.get("eps_ccy"), str) and r.get("eps_ccy") else r.get("fin_currency")
+    r["est_ccy"] = ec if isinstance(ec, str) and ec else None
+    r["fx_mismatch"] = bool(isinstance(r.get("currency"), str) and r.get("currency") and r["est_ccy"]
+                            and r["currency"].upper() != r["est_ccy"].upper() and r.get("market") == "US")
     return r
 
 
@@ -456,6 +468,12 @@ def verdict(r: dict):
             fv = f"{fair:,.0f}" if not _m(fair) and fair >= 1000 else (f"{fair:,.2f}" if not _m(fair) else "-")
             return PRICED, (f"촉매·이익 증가는 있지만 현재가가 적정가치({fv}, 업종 PER 기준)를 이미 넘음 — "
                             f"상승 여력 {up:+.0%}")
+        if _m(up):                                        # 적정가치를 계산하지 못함 → 괴리로만 판단했다는 것을 밝힌다
+            e2 = r.get("fy2_eps")
+            why = (f"주가 {r.get('currency')} · 전망치 {r.get('est_ccy')} 통화 다름" if r.get("fx_mismatch")
+                   else "내년 EPS 전망이 없거나 적자" if _m(e2) or e2 <= 0 else "비교할 같은 업종·시장 종목 부족")
+            return BUY, ("구체적 촉매 + 큰 이익 증가 전망 + 괴리(이익 증가율 − 주가 상승률) 기준으로는 덜 반영 — "
+                         f"⚠ 적정가치 계산 불가({why})라 '현재가 < 적정가치'는 확인하지 못함")
         return BUY, "구체적 촉매 + 큰 이익 증가 전망 + 주가가 아직 덜 반영(적정가치 아래)"
     if p < 8 and (f >= 12 or c >= 12):
         return PRICED, "이익 증가가 예상되지만 주가가 이미 많이 오름(괴리 작음·상승 여력 적음)"
@@ -542,9 +560,10 @@ def _region(market) -> str:
 def run_scan(universe: list[dict], *, log=print, progress=None, prices=None, fetch_fn=None, top_n=40,
              manual=None, discover=False, sec_ua=None, ai=None, today=None, collect_fn=None, markets=None,
              bench: dict | None = None, bounce_mode: str | None = None, price_period: str | None = None,
-             fill_prices: bool = False):
+             fill_prices: bool = False, peers: pd.DataFrame | None = None):
     """반환 (결과 DataFrame, prices). ai = {"key":..., "model":..., "max":..} 이면 상위 종목을 Claude로 추가 분석.
-    markets: 화면에서 고른 시장 {"KR", "US"} — 이벤트 탐색·내 촉매 입력 종목도 이 시장만 넣는다 (None 이면 전부)."""
+    markets: 화면에서 고른 시장 {"KR", "US"} — 이벤트 탐색·내 촉매 입력 종목도 이 시장만 넣는다 (None 이면 전부).
+    peers: 이미 스캔한 결과(종목 검색으로 한 종목만 더 조회할 때) — 적정 PER(업종 중앙값)을 이 종목들과 함께 계산한다."""
     import screener
     today = today or dt.date.today()
     fetch_fn = fetch_fn or fetch_all
@@ -622,7 +641,9 @@ def run_scan(universe: list[dict], *, log=print, progress=None, prices=None, fet
         rows.append(r)
     # 너무 작은 발견 종목(시총 3억달러 미만)은 제외
     rows = [r for r in rows if not (r.get("discovered") and r.get("market") == "US" and (r.get("mcap") or 0) < 3e8)]
-    apply_valuation(rows)
+    have = {r["ticker"] for r in rows}
+    ctx = [] if peers is None or peers.empty else [p for p in peers.to_dict("records") if p.get("ticker") not in have]
+    apply_valuation(rows + ctx)                                     # ctx 는 복사본 — 업종 PER 중앙값 계산에만 쓴다
     for r in rows:
         rescore(r)
     # 2단계: 촉매 조사 대상
@@ -697,19 +718,25 @@ def run_scan(universe: list[dict], *, log=print, progress=None, prices=None, fet
     for r in rows:
         r.pop("docs_for_ai", None)
         r["backlog_txt"] = backlog_text(r)
-    df = pd.DataFrame(rows)
-    if not df.empty:
-        df["investigated"] = df.get("investigated", pd.Series(False, index=df.index)).fillna(False).astype(bool)
-        df["_o"] = df["verdict"].map({v: i for i, v in enumerate(VERDICT_ORDER)}).fillna(9)
-        df["_a"] = (df["action"] != BUY_NOW_ACTION).astype(int) if "action" in df else 1
-        df = df.sort_values(["investigated", "_o", "_a", "score"], ascending=[False, True, True, False],
-                            na_position="last").drop(columns=["_o", "_a"]).reset_index(drop=True)
+    df = sort_result(pd.DataFrame(rows))
     nf = int(df["error"].notna().sum()) if "error" in df else 0
     if nf:
         log(f"⚠ 전망치를 받지 못한 {nf}종목은 정량 점수가 비어 있습니다 — 잠시 뒤 다시 스캔하세요")
     log(f"완료: {BUY} {int((df['verdict'] == BUY).sum()) if not df.empty else 0}종목, "
         f"{IDEA} {int((df['verdict'] == IDEA).sum()) if not df.empty else 0}종목")
     return df, prices
+
+
+def sort_result(df: pd.DataFrame):
+    """결과 표 정렬: 촉매 조사 종목 먼저 → 판정 순 → 지금 매수 구간 먼저 → 총점 높은 순."""
+    if df is None or df.empty:
+        return df
+    df = df.copy()
+    df["investigated"] = df.get("investigated", pd.Series(False, index=df.index)).fillna(False).astype(bool)
+    df["_o"] = df["verdict"].map({v: i for i, v in enumerate(VERDICT_ORDER)}).fillna(9)
+    df["_a"] = (df["action"] != BUY_NOW_ACTION).astype(int) if "action" in df else 1
+    return df.sort_values(["investigated", "_o", "_a", "score"], ascending=[False, True, True, False],
+                          na_position="last").drop(columns=["_o", "_a"]).reset_index(drop=True)
 
 
 def backlog_text(r):

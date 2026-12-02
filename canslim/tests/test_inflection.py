@@ -160,7 +160,12 @@ def test_verdict_rules():
     v, why = ei.verdict({**base, "pt_선반영": 10, "upside": -0.03, "fair_value": 42308.6})
     assert v == ei.PRICED and "적정가치(42,309" in why and "-3%" in why
     assert ei.verdict({**base, "upside": 0.0})[0] == ei.PRICED
-    assert ei.verdict({**base, "upside": None})[0] == ei.BUY                    # 적정가치를 못 구하면 기존 규칙
+    v, why = ei.verdict({**base, "upside": None})                               # 적정가치를 못 구하면 기존 규칙(괴리로 판단)
+    assert v == ei.BUY and "적정가치 계산 불가" in why and "적정가치 아래" not in why     # 다만 확인 못 했다고 밝힌다
+    v, why = ei.verdict({**base, "upside": None, "fx_mismatch": True, "currency": "USD", "est_ccy": "EUR"})
+    assert v == ei.BUY and "주가 USD · 전망치 EUR 통화 다름" in why
+    assert "적정가치 아래" in ei.verdict(base)[1]
+
     # 전망치가 꺾이는 중이면 후보에서 뺌
     v, why = ei.verdict({**base, "ntm_chg30": -0.075})
     assert v == ei.DOWNREV and "-7.5%" in why
@@ -311,3 +316,15 @@ def test_fy_fraction_uses_estimate_fiscal_year_end():
     dec = ei.add_metrics({"ticker": "Y", "market": "US", "fy1_end": "2026-12-31", "fy1_eps": 10.0, "fy2_eps": 20.0,
                           "ttm_eps": 9.0}, today)
     assert abs(dec["ntm_eps"] - (10 * (29 / 365.25) + 20 * (1 - 29 / 365.25))) < 1e-9 and dec["fy_end_month"] == 12
+
+
+def test_fx_mismatch_uses_estimate_currency():
+    """주가와 '전망치'의 통화가 다를 때만 PER·적정가치를 뺀다. 재무제표 통화만 다른 경우(전망치는 주가와 같은 통화)는 계산한다."""
+    def m(**kw):
+        return ei.add_metrics(_row(fy1_eps=1.0, fy2_eps=2.0, market="US", **kw))["fx_mismatch"]
+    assert m(currency="USD", fin_currency="TWD", eps_ccy="USD") is False          # TSM: 재무제표 TWD, 전망치는 ADR 기준 USD
+    assert m(currency="USD", fin_currency="EUR", eps_ccy="EUR") is True           # ASML: 전망치가 EUR
+    assert m(currency="USD", fin_currency="CNY") is True                          # 전망치 통화를 모르면 재무제표 통화로
+    assert m(currency="USD", fin_currency="USD") is False and m(currency="USD") is False
+    assert m(currency="USD", fin_currency="TWD", eps_ccy=float("nan")) is True    # 저장된 결과의 빈 값(NaN)도 '모름'
+    assert ei.add_metrics(_row(fy1_eps=1.0, fy2_eps=2.0, market="KOSPI", currency="KRW", eps_ccy="USD"))["fx_mismatch"] is False

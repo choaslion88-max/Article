@@ -339,6 +339,18 @@ class InflectionPanel(ttk.Frame):
         uitable.autosize(tree, tree.cols, allvals, self._font, floor=lambda key, w: w if key in WRAP else 40,
                          cap=lambda key: 900 if key == "text" else 520)
 
+    def focus_ticker(self, ticker):
+        """그 종목을 표에서 골라 보여 준다 (종목 검색에서 호출) — 촉매 조사 종목이면 🚀 후보 표, 아니면 🔢 정량 순위 표."""
+        for tree in (self.t_cand, self.t_q):
+            for iid, row in self.rowdata.get(tree, {}).items():
+                if row.get("ticker") == ticker:
+                    self.nb.select(tree.master)
+                    tree.selection_set(iid)
+                    tree.focus(iid)
+                    tree.see(iid)
+                    return True
+        return False
+
     # ------------------------------------------------------------------ 메뉴·상세·차트
     def _popup(self, e, tree):
         iid = tree.identify_row(e.y)

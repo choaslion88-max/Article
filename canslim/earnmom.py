@@ -1000,13 +1000,19 @@ def _bench_close(bench, market):
 PRICE_PERIOD = "5y"           # 과거 PER(회계연도 말 주가 ÷ 그해 EPS)을 계산하려면 4~5년 주가가 필요
 
 
+RS_MIN_PEERS = 30             # 종목 하나만 따로 조회할 때: 같은 시장의 비교 종목이 이보다 적으면 RS 를 매기지 않는다
+
+
 def run_scan(universe: list[dict], *, aaii: dict | None = None, trend: dict | None = None, log=print,
              progress=None, prices=None, fetch_fn=None, bench: dict | None = None, top_n: int = 30,
-             bounce_mode: str | None = None):
-    """반환 (결과 DataFrame, prices dict)."""
+             bounce_mode: str | None = None, peers: pd.DataFrame | None = None):
+    """반환 (결과 DataFrame, prices dict).
+    peers: 이미 스캔한 결과(종목 검색으로 한 종목만 더 조회할 때). RS 백분위·업종 PER 중앙값처럼 다른 종목과
+    비교해 정하는 값을 이 종목들과 견주어 계산한다. peers 의 값은 바꾸지 않는다."""
     import screener
     fetch_fn = fetch_fn or fetch_all
     meta = {u["ticker"]: u for u in universe}
+    ctx = [] if peers is None or peers.empty else [p for p in peers.to_dict("records") if p.get("ticker") not in meta]
     if prices is None:
         log(f"가격 데이터 다운로드 중... ({len(meta)}종목)")
         prices = screener.download_prices(list(meta), period=PRICE_PERIOD, log=log,
@@ -1034,8 +1040,19 @@ def run_scan(universe: list[dict], *, aaii: dict | None = None, trend: dict | No
         rows.append(r)
     for grp in ("KR", "US"):
         sub = [r for r in rows if (r["market"] == "US") == (grp == "US") and not _missing(r.get("rs_raw"))]
-        if sub:
+        if not sub:
+            continue
+        if peers is None:
             screener.add_rs_rating(sub)
+            continue
+        ref = [{"rs_raw": p["rs_raw"], "rs_raw_1m": p.get("rs_raw_1m")} for p in ctx
+               if (p.get("market") == "US") == (grp == "US") and not _missing(p.get("rs_raw"))]
+        if len(ref) >= RS_MIN_PEERS:
+            screener.add_rs_rating(sub + ref)                       # 이미 스캔한 종목들 사이에서의 백분위
+        else:
+            for r in sub:
+                r["rs"] = r["rs_1m"] = None
+                r["rs_note"] = f"RS 비교 불가 — 스캔 결과에 같은 시장 종목이 {len(ref)}개뿐"
     markets = {}
     for mk in ("KOSPI", "KOSDAQ", "US"):
         b = (bench or {}).get(mk)
@@ -1063,7 +1080,7 @@ def run_scan(universe: list[dict], *, aaii: dict | None = None, trend: dict | No
             r.update(verdict=WAIT, verdict_reason=f"타점 계산 오류: {e}"[:80])
         r.update(exit_plan(r))
         out.append(r)
-    sector_pe(out)
+    sector_pe(out + ctx)                                            # ctx 는 복사본 — 업종 중앙값 계산에만 쓴다
     df = apply_rules(out, aaii, trend, top_n)
     if (trend or {}).get("trend_on") and not df.empty:
         log(f"주가 추세 조건 적용: AAII 충족 {int(df['aaii_pass'].sum())} → 추세까지 충족 {int(df['final_pass'].sum())}종목")
