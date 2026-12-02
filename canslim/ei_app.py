@@ -211,7 +211,7 @@ class App(tk.Tk):
         self.nb.add(self.t_cand.master, text="  🚀 변곡점 후보 (촉매 조사 종목)  ")
         ttk.Label(self.t_cand.master, foreground="#555", padding=(4, 2), text=(
             "총점(100) = 촉매 30 · 미래 이익 25 · 선반영 여부 25 · 전망치 변화 10 · 실현 가능성 10 | "
-            "🚀 = 총점 60↑ & 촉매 12↑ & 미래이익 12↑ & 선반영 10↑ & 현재가 < 적정가치 · 💡 = 촉매는 있는데 전망치엔 아직 안 잡힘 · "
+            "🚀 = 총점 60↑ & 촉매 12↑ & 미래이익 12↑ & 선반영 10↑ & 현재가 < 적정가치 & 전망치 꺾이지 않음 · 💡 = 촉매는 있는데 전망치엔 아직 안 잡힘 · "
             "🔎 = 숫자는 변곡점인데 촉매 미확인 · ⚠ = 주가가 이미 반영 | 더블클릭 = 상세, 오른쪽 클릭 = 메뉴")).grid(
             row=2, column=0, columnspan=2, sticky="w")
         self.t_ev = self._tree(self.nb, EV_COLS, ev=True)
@@ -316,6 +316,7 @@ class App(tk.Tk):
         tree.tag_configure("check", background="#e8f1fb")
         tree.tag_configure("priced", background="#fdebd0")
         tree.tag_configure("failed", background="#f5d5d5")
+        tree.tag_configure("downrev", background="#e3e9f7")
         tree.tag_configure("neg", foreground="#c0392b")
         tree.tag_configure("pos", foreground="#c0392b")
         tree.tag_configure("down", foreground="#2471a3")
@@ -344,7 +345,7 @@ class App(tk.Tk):
     @staticmethod
     def _tag(r):
         v = r.get("verdict")
-        return {ei.BUY: "buy", ei.IDEA: "idea", ei.CHECK: "check", ei.PRICED: "priced", ei.FAILED: "failed"}.get(v, "")
+        return {ei.BUY: "buy", ei.IDEA: "idea", ei.CHECK: "check", ei.PRICED: "priced", ei.FAILED: "failed", ei.DOWNREV: "downrev"}.get(v, "")
 
     def _fill(self, tree, df, rank=False, tagfn=None):
         tree.delete(*tree.get_children())
@@ -796,6 +797,8 @@ CAN SLIM(이미 오르기 시작한 성장주)·실적 모멘텀(전망치가 �
 [판정]
  🚀 변곡점 후보        : 총점 60↑ · 촉매 12↑ · 미래이익 12↑ · 선반영 10↑ · 현재가가 적정가치보다 낮음(상승 여력 > 0)
                         (나머지 조건은 맞는데 적정가치를 이미 넘었으면 ⚠ 선반영 큼)
+ 📉 전망치 하향 중     : 후보 조건은 맞지만 최근 30일 전망치가 꺾이는 중 — 향후 4개 분기 EPS 전망 -3% 이하,
+                        또는 하향 3건↑·상향의 2배↑이면서 향후 4개 분기 전망이 오르지 않음
  💡 촉매 있음·전망 미반영 : 구체적 촉매는 있는데 전망치에 큰 이익 증가가 아직 안 잡힘 (시장이 과소평가 중일 수 있음 — 직접 추정 필요)
  🔎 촉매 확인 필요      : 숫자는 변곡점인데 공시·리포트에서 구체적 촉매를 못 찾음
  ⚠ 선반영 큼           : 이익 증가는 예상되지만 주가가 이미 많이 오름

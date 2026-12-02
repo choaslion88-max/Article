@@ -42,7 +42,10 @@ DISCOVER_MAX_US, DISCOVER_MAX_KR = 150, 100   # 이벤트 탐색으로 추가할
 BUY, CHECK, IDEA, PRICED, WATCH, NODATA = ("🚀 변곡점 후보", "🔎 촉매 확인 필요", "💡 촉매 있음·전망 미반영",
                                            "⚠ 선반영 큼", "· 관찰", "－ 전망치 없음")
 FAILED = "⛔ 조회 실패"          # Yahoo 요청 제한 등으로 전망치를 못 받음 — '전망치 없음'과 구분
-VERDICT_ORDER = [BUY, IDEA, CHECK, PRICED, WATCH, NODATA, FAILED]
+DOWNREV = "📉 전망치 하향 중"     # 후보 조건은 맞지만 최근 30일 전망치가 꺾이는 중
+VERDICT_ORDER = [BUY, IDEA, CHECK, PRICED, DOWNREV, WATCH, NODATA, FAILED]
+DOWN_NTM = -0.03             # 향후 4개 분기 EPS 전망이 30일 사이 -3% 이하
+DOWN_MIN, DOWN_RATIO = 3, 2  # 또는 30일 하향 3건↑ & 상향의 2배↑ (그리고 향후 4개 분기 전망이 오르지 않음)
 
 
 def _num(x):
@@ -235,6 +238,10 @@ def add_metrics(r: dict, today: dt.date | None = None):
     # 향후 4개 분기(NTM) EPS = 올해 남은 기간 + 내년 경과분 (회계연도 경과 비율로 가중)
     ntm = None if _m(e1) or _m(e2) else e1 * (1 - frac) + e2 * frac
     r["ntm_eps"] = ntm
+    # 30일 전 같은 가중치로 본 향후 4개 분기 EPS → 전망이 꺾이는지
+    e1_30, e2_30 = r.get("fy1_eps_30d"), r.get("fy2_eps_30d")
+    ntm30 = None if _m(e1_30) or _m(e2_30) else e1_30 * (1 - frac) + e2_30 * frac
+    r["ntm_chg30"] = (ntm / ntm30 - 1) if ntm is not None and ntm30 is not None and ntm30 > 0 else None
     r["turnaround"] = bool(ntm is not None and not _m(ttm) and ttm <= 0 < ntm)
     r["ntm_growth"] = (ntm / ttm - 1) if ntm is not None and not _m(ttm) and ttm > 0 else None
     r["fy2_growth"] = (e2 / e1 - 1) if not _m(e1) and not _m(e2) and e1 > 0 else None
@@ -398,6 +405,18 @@ def final_score(r: dict):
     return total, pts, detail, notes
 
 
+def revision_down(r: dict):
+    """최근 30일 전망치가 꺾이는 중이면 그 내용(문자열), 아니면 None."""
+    chg, u, d = r.get("ntm_chg30"), r.get("up30"), r.get("down30")
+    chg = None if _m(chg) else chg
+    parts = []
+    if chg is not None and chg <= DOWN_NTM:
+        parts.append(f"향후 4개 분기 EPS 전망 30일 {chg:+.1%}")
+    if not _m(d) and d >= DOWN_MIN and d >= DOWN_RATIO * (0 if _m(u) else u) and (chg is None or chg <= 0):
+        parts.append(f"30일 하향 {int(d)}건 vs 상향 {0 if _m(u) else int(u)}건")
+    return ", ".join(parts) or None
+
+
 def verdict(r: dict):
     """판정과 사유."""
     if r.get("error") and _m(r.get("fy2_eps")) and _m(r.get("fy1_eps")):
@@ -414,6 +433,10 @@ def verdict(r: dict):
         return WATCH, "주가·밸류 자료가 없어 선반영 여부를 판단할 수 없음"
     if total >= 60 and c >= 12 and f >= 12 and p >= 10:
         up, fair = r.get("upside"), r.get("fair_value")
+        down = revision_down(r)
+        if down:                                          # 전망치가 꺾이는 중이면 추천하지 않음
+            extra = " · 현재가도 적정가치 이상" if not _m(up) and up <= BUY_MIN_UPSIDE else ""
+            return DOWNREV, f"촉매·이익 증가는 있지만 최근 전망치가 꺾이는 중 — {down}{extra}"
         if not _m(up) and up <= BUY_MIN_UPSIDE:          # 현재가가 이미 적정가치 이상 → '덜 반영'이 아님
             fv = f"{fair:,.0f}" if not _m(fair) and fair >= 1000 else (f"{fair:,.2f}" if not _m(fair) else "-")
             return PRICED, (f"촉매·이익 증가는 있지만 현재가가 적정가치({fv}, 업종 PER 기준)를 이미 넘음 — "
@@ -665,6 +688,7 @@ def record_picks(res: pd.DataFrame, top_n=20, when: dt.datetime | None = None):
         return 0
     inv = res[res["investigated"] == True] if "investigated" in res else res  # noqa: E712
     picks = pd.concat([inv[inv["verdict"] == BUY].assign(list=BUY), inv[inv["verdict"] == IDEA].assign(list=IDEA),
+                       inv[inv["verdict"] == DOWNREV].assign(list=DOWNREV),      # 새 규칙이 도움이 되는지 비교용
                        inv.sort_values("score", ascending=False).head(top_n).assign(list=f"총점 상위 {top_n}")])
     if picks.empty:
         return 0

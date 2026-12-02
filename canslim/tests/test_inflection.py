@@ -161,6 +161,22 @@ def test_verdict_rules():
     assert v == ei.PRICED and "적정가치(42,309" in why and "-3%" in why
     assert ei.verdict({**base, "upside": 0.0})[0] == ei.PRICED
     assert ei.verdict({**base, "upside": None})[0] == ei.BUY                    # 적정가치를 못 구하면 기존 규칙
+    # 전망치가 꺾이는 중이면 후보에서 뺌
+    v, why = ei.verdict({**base, "ntm_chg30": -0.075})
+    assert v == ei.DOWNREV and "-7.5%" in why
+    v, why = ei.verdict({**base, "ntm_chg30": -0.005, "up30": 0, "down30": 32})       # HD현대일렉트릭형
+    assert v == ei.DOWNREV and "하향 32건 vs 상향 0건" in why
+    assert ei.verdict({**base, "ntm_chg30": 0.06, "up30": 1, "down30": 4})[0] == ei.BUY   # 내년 전망은 오름(산일전기형)
+    assert ei.verdict({**base, "ntm_chg30": -0.01, "up30": 10, "down30": 9})[0] == ei.BUY  # 하향이 2배 미만
+    assert ei.verdict({**base, "ntm_chg30": None, "up30": None, "down30": None})[0] == ei.BUY  # 건수 없는 네이버 보충
+
+
+def test_ntm_change_30d():
+    r = ei.add_metrics(_row(fy0_eps=1.0, fy1_eps=2.0, fy2_eps=3.0, fy1_eps_30d=2.2, fy2_eps_30d=3.3, ttm_eps=1.5),
+                       dt.date(2026, 11, 30))
+    assert abs(r["ntm_chg30"] - (-1 / 11)) < 1e-9                                # 두 해 모두 -9.1%
+    r2 = ei.add_metrics(_row(fy0_eps=1.0, fy1_eps=2.0, fy2_eps=3.0, ttm_eps=1.5), dt.date(2026, 11, 30))
+    assert r2["ntm_chg30"] is None
 
 
 def test_run_scan_offline_two_stage():
