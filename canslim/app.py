@@ -41,6 +41,18 @@ BUY_COLS = [
     ("score_detail", "점수 내역", 210), ("q_growth", "분기EPS%", 80), ("ni_q_growth", "분기순이익%(참고)", 120), ("data_time", "데이터 기준", 150), ("pivot_note", "피벗 근거", 600),
     ("source", "출처", 110),
 ]
+RS90_COLS = [
+    ("rank", "순위", 45), ("market", "시장", 65), ("code", "코드", 80), ("name", "종목명", 150), ("rs", "RS", 45),
+    ("rs90_group", "RS 90↑ 단계", 290), ("action", "CAN SLIM 판단", 200), ("buy_reason", "판단 사유", 300),
+    ("bp_status", "상태", 110), ("m_state", "시장(M)", 140), ("price", "현재가", 90),
+    ("pattern", "패턴", 110), ("pivot", "피벗(매수 기준가)", 115), ("buy_hi", "매수 상한(+5%)", 110),
+    ("ext", "피벗 대비", 75), ("bo_vol", "돌파일 거래량(기준 1.4배↑)", 170),
+    ("today_vol_ratio", "오늘 거래량(50일 평균 대비)", 175), ("need_vol", "돌파 필요 거래량", 120),
+    ("entry_basis", "손절·목표 기준가", 140), ("stop", "손절가(-7%)", 95), ("target", "1차 목표(+20%)", 105),
+    ("rs_line", "RS선(52주 신고가?)", 135), ("cs_score", "CAN SLIM 점수", 95), ("score_detail", "점수 내역", 210),
+    ("q_growth", "분기EPS%", 80), ("from_high", "고점대비", 75), ("data_time", "데이터 기준", 150),
+    ("pivot_note", "피벗 근거", 600),
+]
 WATCH_COLS = [
     ("market", "시장", 65), ("code", "코드", 80), ("name", "종목명", 150),
     ("buy_price", "내 매수가", 90), ("pnl", "수익률", 70), ("sell_signal", "보유 신호", 190),
@@ -189,7 +201,7 @@ class App(tk.Tk):
         style.configure("Treeview", rowheight=24)
         self.q: queue.Queue = queue.Queue()
         self.results = {"buy": pd.DataFrame(), "leaders": pd.DataFrame(), "turn": pd.DataFrame(),
-                        "watch": pd.DataFrame()}
+                        "watch": pd.DataFrame(), "rs90": pd.DataFrame()}
         self.prices: dict = {}           # 최근 스캔/감시의 2년 일봉
         self.bench: dict | None = None
         self.bt: dict = {}               # 백테스트 결과 (summary, trades, prices, bench)
@@ -270,6 +282,7 @@ class App(tk.Tk):
         self.nb = ttk.Notebook(self)
         self.nb.pack(fill="both", expand=True, padx=8, pady=4)
         self.tree_buy = self._make_tree(self.nb, BUY_COLS)
+        self.tree_rs90 = self._make_tree(self.nb, RS90_COLS)
         self.tree_watch = self._make_tree(self.nb, WATCH_COLS)
         self.tree_lead = self._make_tree(self.nb, LEADER_COLS)
         self.tree_turn = self._make_tree(self.nb, TURN_COLS)
@@ -278,11 +291,18 @@ class App(tk.Tk):
         ttk.Label(self.tree_watch.master, foreground="#555", padding=(4, 2), text=(
             "오른쪽 클릭 → '💰 내 매수가 입력'으로 보유 등록하면 손절가(내 매수가 -7%)·목표가(+20%)를 계산하고, "
             "실시간 감시 중 손절선 이탈·+20% 도달·50일선 대량 이탈 시 알려줍니다.")).grid(row=2, column=0, columnspan=2, sticky="w")
+        ttk.Label(self.tree_rs90.master, foreground="#555", padding=(4, 2), justify="left", wraplength=1500, text=(
+            f"RS {buypoint.RS90} 이상(같은 시장 상위 10%) 종목만 따로 모았습니다. CAN SLIM 점수와 무관하게 분석한 후보 전부에서 고릅니다.   "
+            "🏅 지금 해당 = 거래량 동반 피벗 돌파 · 매수 범위(+5% 이내) · 시장 OK · 주가>50일선>200일선 · RS 90↑ (실적 C·A와 패턴 유효성은 조건에 없음)\n"
+            + buypoint.RS90_BT + "  표본이 작고 생존 편향이 있습니다 — 📊 백테스트 탭의 ⑦번 조건으로 직접 확인하세요.")).grid(
+            row=2, column=0, columnspan=2, sticky="w")
+        self.bt_tab = self._build_bt_tab()
         self.nb.add(self.tree_buy.master, text="  🎯 매수 시점  ")
+        self.nb.add(self.tree_rs90.master, text=f"  🏅 RS {buypoint.RS90}↑  ")
         self.nb.add(self.tree_watch.master, text="  ⭐ 관심종목  ")
         self.nb.add(self.tree_lead.master, text="  🔥 주도주 (CAN SLIM)  ")
         self.nb.add(self.tree_turn.master, text="  📈 추세 전환 후보  ")
-        self.nb.add(self._build_bt_tab(), text="  📊 백테스트(검증)  ")
+        self.nb.add(self.bt_tab, text="  📊 백테스트(검증)  ")
 
         logf = ttk.Frame(self, padding=(8, 0, 8, 8))
         logf.pack(fill="x")
@@ -336,7 +356,8 @@ class App(tk.Tk):
                             **({"height": height} if height else {}))
         for key, title, w in cols:
             tree.heading(key, text=title, command=lambda k=key, t=tree: self._sort(t, k, False))
-            anchor = "w" if key in ("name", "signals", "조건", "action", "pivot_note", "sell_signal", "buy_reason") else "center"
+            anchor = "w" if key in ("name", "signals", "조건", "action", "pivot_note", "sell_signal", "buy_reason",
+                                    "rs90_group") else "center"
             tree.column(key, width=w, minwidth=40, anchor=anchor, stretch=False)
         ys = ttk.Scrollbar(frame, orient="vertical", command=tree.yview)
         xs = ttk.Scrollbar(frame, orient="horizontal", command=tree.xview)
@@ -406,6 +427,8 @@ class App(tk.Tk):
                    else "weak" if act.startswith("🟡") else "nodata" if act.startswith("⚪")
                    else "watch" if act.startswith("👀") else "observe" if act.startswith("👁")
                    else ("us" if row.get("market") == "US" else "kr"))
+            if "rs90_order" in row and not _isnan(row.get("rs90_order")):      # 🏅 RS 90↑ 탭은 단계로 색을 정한다
+                tag = {0: "buy", 1: "watch", 2: "weak"}.get(int(row["rs90_order"]), "us" if row.get("market") == "US" else "kr")
             iid = str(row.get("ticker"))
             if tree.exists(iid):
                 continue
@@ -536,7 +559,7 @@ class App(tk.Tk):
                     self.bt = payload
                     self._fill_bt()
                     self._idle("백테스트 완료")
-                    self.nb.select(4)
+                    self.nb.select(self.bt_tab)
                 elif kind == "monitor":
                     self._apply_monitor(*payload)
                 elif kind == "chart":
@@ -607,12 +630,12 @@ class App(tk.Tk):
                 log(f"  [M] {k}: {screener.market_direction(bench.get(k), region=screener.region_of_index(k))['text']}")
             self.q.put(("market", self._market_text(bench)))
 
-            leaders, turns = [], []
+            leaders, turns, pool = [], [], []
             groups = self._universe(o, log)
             for label, uni in groups:
                 log(f"===== {label} 스캔 ({len(uni)}종목) =====")
                 l, t = screener.run_scan(
-                    uni, bench, top_n=o["top"], log=log, store=self.prices,
+                    uni, bench, top_n=o["top"], log=log, store=self.prices, rs90=pool,
                     progress=lambda kind, a, b, lb=label: prog(f"{lb} {kind}", a, b))
                 leaders.append(l)
                 turns.append(t)
@@ -621,7 +644,7 @@ class App(tk.Tk):
             for w in self.health:
                 log("⚠ " + w)
             datacache.finish_log(log)
-            self.q.put(("done", (_concat(leaders), _concat(turns))))
+            self.q.put(("done", (_concat(leaders), _concat(turns), pool)))
         except Exception:  # noqa: BLE001
             self.q.put(("error", traceback.format_exc()))
 
@@ -639,17 +662,23 @@ class App(tk.Tk):
         df, _ = screener.evaluate(wl, bench, prices=have, log=log)
         self.q.put(("watch", df))
 
-    def _show(self, ldf, tdf):
+    def _show(self, ldf, tdf, pool=None):
         bdf = buypoint.buy_table(ldf, tdf)
-        self.results.update(buy=bdf, leaders=ldf, turn=tdf)
+        rdf = buypoint.rs90_table(pool)                       # 🏅 RS 90↑ — 점수로 자르기 전 후보 전체에서
+        self.results.update(buy=bdf, leaders=ldf, turn=tdf, rs90=rdf)
         self._fill(self.tree_buy, bdf)
+        self._fill(self.tree_rs90, rdf)
         self._fill(self.tree_lead, ldf)
         self._fill(self.tree_turn, tdf)
         self.nb.select(0)
         try:
-            autoscan.save_canslim_snapshot(ldf, tdf, bdf)          # 나중에 '그때의 판정'으로 검증할 자료
+            autoscan.save_canslim_snapshot(ldf, tdf, bdf, rs90=rdf)   # 나중에 '그때의 판정'으로 검증할 자료
         except Exception:  # noqa: BLE001
             pass
+        if not rdf.empty:
+            g = rdf["rs90_order"]
+            self.log(f"🏅 RS {buypoint.RS90}↑ {len(rdf)}종목 — 지금 해당 {int((g == 0).sum())} · 돌파 대기 {int((g == 1).sum())}"
+                     f" · 시장 대기 {int((g == 2).sum())} ('🏅 RS {buypoint.RS90}↑' 탭)")
         hw = getattr(self, "health", [])
         self._idle(f"완료: 주도주 {len(ldf)} / 추세전환 {len(tdf)}" + (f" / ⚠ 데이터 경고 {len(hw)}" if hw else ""))
         self.log(f"스캔 완료 — 주도주 {len(ldf)}종목, 추세전환 {len(tdf)}종목")
@@ -684,6 +713,12 @@ class App(tk.Tk):
         if not observe.empty:
             msg += (f"\n👁 기술적 관찰만(실적·RS·패턴 자격 미달, 돌파해도 매수 불가): {len(observe)}종목"
                     "  — 이유는 '판단 사유' 칸 참고")
+        rdf = self.results.get("rs90")
+        if rdf is not None and not rdf.empty:
+            hit, wait = rdf[rdf["rs90_order"] == 0], rdf[rdf["rs90_order"] == 1]
+            msg += f"\n\n🏅 RS {buypoint.RS90}↑ (백테스트에서 가장 나았던 조합) — '🏅 RS {buypoint.RS90}↑' 탭"
+            msg += (f"\n   지금 해당 {len(hit)}종목" + (f": {', '.join(hit['name'].head(6))}" if len(hit) else "")
+                    + f" · 돌파 대기 {len(wait)}종목" + (f" ({', '.join(wait['name'].head(5))})" if len(wait) else ""))
         messagebox.showinfo("매수 시점 결과", msg)
 
     def _notify(self, rows, why, sell=False):
@@ -1010,7 +1045,7 @@ class App(tk.Tk):
         order = [u["ticker"] for u in self.cfg["watchlist"]]
         self.results["watch"] = pd.DataFrame([known.get(x, u) for x, u in zip(order, self.cfg["watchlist"])])
         self._fill(self.tree_watch, self.results["watch"], rank=False)
-        self.nb.select(1)
+        self.nb.select(self.tree_watch.master)
         self.log(f"💰 {row.get('name')} 매수가 {'삭제' if clear else fmt('price', item['buy_price'], row['market']) + ' 등록 → 손절가 ' + fmt('price', item['buy_price'] * (1 - buypoint.STOP), row['market'])}")
 
     # ================================================================== 백테스트
@@ -1059,7 +1094,7 @@ class App(tk.Tk):
         self.destroy()
 
     def save_csv(self):
-        frames = {"매수시점": self.results["buy"], "관심종목": self.results["watch"],
+        frames = {"매수시점": self.results["buy"], "RS90": self.results["rs90"], "관심종목": self.results["watch"],
                   "주도주": self.results["leaders"], "추세전환": self.results["turn"],
                   "백테스트요약": self.bt.get("summary"), "백테스트거래": self.bt.get("trades")}
         frames = {k: v for k, v in frames.items() if v is not None and not v.empty}
@@ -1102,6 +1137,17 @@ HELP = """[🎯 매수 시점 탭]
  👁 기술적 관찰만 = 차트상 피벗 근처지만 자격 미달 → 돌파해도 '지금 매수!'가 되지 않음
  모든 종목의 '판단 사유' 칸에 그 판단의 이유(시장 상태·거래량 부족·자격 미달 항목 등)를 표시
  ⚪ 데이터 부족(RS·이동평균) = RS 등급·50일선·200일선 중 하나라도 없으면 매수 신호를 내지 않음
+
+[🏅 RS 90↑ 탭] RS 90 이상(같은 시장 상위 10%) 종목만 따로 모은 표 — CAN SLIM 점수와 무관하게 분석한 후보 전부에서 고릅니다.
+ 🏅 지금 해당      : 거래량 동반 피벗 돌파 · 매수 범위(+5% 이내) · 시장 OK · 주가>50일선>200일선 · RS 90↑
+                     (판단이 🟢 또는 🔵인 종목. 실적 C·A와 패턴 유효성은 이 조합의 조건이 아닙니다)
+ 👀 돌파 대기      : 위 조건 중 돌파만 남음 — 거래량 실린 돌파가 나오면 '지금 해당'
+ ⏸ 시장 대기      : 매수 구간이지만 시장(M)이 약세
+ ✋ 추격 금지      : 피벗 +5%를 넘음 — 눌림 대기
+ · 관찰            : 추세 미달·베이스 형성 중 등
+ 왜 따로 보나: 5년 백테스트(다음날 시가 매수·비용 반영)에서 '기술적 매수 조건 + RS 90↑'이 승률 44% · 평균 +3.6%(지수 +1.9%)로
+ 검증한 조합 중 가장 나았습니다. RS 80↑ 전체는 승률 41% · 지수 대비 +0.1%였습니다.
+ 한계: 거래 85건으로 표본이 작고, 지금 상장된 종목만 써서 실제보다 좋게 나왔을 수 있습니다. 실시간 감시 중에는 이 탭이 갱신되지 않습니다.
 
 [피벗(매수 기준가)은 차트 패턴에서 산출] — '패턴'·'피벗 근거' 칸, 차트의 ★ 표시
  컵앤핸들   : 컵(깊이 12%↑, 6주↑) 오른쪽이 좌측 고점 85%↑ 회복 후 1~5주·깊이 2~12% 손잡이 → 피벗 = 손잡이 고점
@@ -1163,8 +1209,27 @@ def selftest():
         buypoint.analyze(df, "KR", df["Close"])
         os.environ.setdefault("APPDATA", os.getcwd())
         a = App()
+        errs = []
+
+        def fill():                                    # 🏅 RS 90↑ 탭이 채워지는지 (Tk 콜백 안의 오류는 직접 잡는다)
+            try:
+                rows = [{"ticker": f"R{k}", "code": f"R{k}", "name": f"테스트{k}", "market": "US", "price": 110.0,
+                         "ma50": 100.0, "ma200": 90.0, "rs": 90 + k, "cs_score": 60.0 + k, "bp_status": st, "action": act,
+                         "bp_rank": 1.0}
+                        for k, (st, act) in enumerate((("매수 구간", buypoint.BUY_NOW), ("피벗 근접", buypoint.WATCH_OK),
+                                                       ("베이스 형성 중", "-")))]
+                rdf = buypoint.rs90_table(rows)
+                a._fill(a.tree_rs90, rdf)
+                assert len(a.tree_rs90.get_children()) == 3 and list(rdf["rs90_order"]) == [0, 1, 4]
+                a.nb.select(a.tree_rs90.master)
+                a.nb.select(a.bt_tab)
+            except Exception:  # noqa: BLE001
+                errs.append(traceback.format_exc())
+        a.after(400, fill)
         a.after(1500, a.destroy)
         a.mainloop()
+        if errs:
+            raise RuntimeError(errs[0])
         with open("selftest.log", "w", encoding="utf-8") as f:
             f.write("OK\n")
         os._exit(0)

@@ -90,11 +90,11 @@ def canslim_snapshot_dir():
     return d
 
 
-def save_canslim_snapshot(ldf, tdf, bdf, when=None):
-    """CAN SLIM 스캔 결과(주도주·추세 전환·매수 시점)를 날짜별 CSV 로 — 나중에 '그때의 판정'으로 검증하는 자료."""
+def save_canslim_snapshot(ldf, tdf, bdf, when=None, rs90=None):
+    """CAN SLIM 스캔 결과(주도주·추세 전환·매수 시점·RS 90↑)를 날짜별 CSV 로 — 나중에 '그때의 판정'으로 검증하는 자료."""
     when = when or dt.datetime.now()
     out = []
-    for kind, df in (("leaders", ldf), ("turns", tdf), ("buy", bdf)):
+    for kind, df in (("leaders", ldf), ("turns", tdf), ("buy", bdf), ("rs90", rs90)):
         if df is None or df.empty:
             continue
         df = df.drop(columns=[c for c in df.columns if df[c].map(lambda v: isinstance(v, (list, dict))).any()])
@@ -118,20 +118,23 @@ def run_canslim(log):
         groups.append(("국장", universe.load_kr(int(cfg.get("kr_n") or 500), log=log)))
     if cfg.get("us"):
         groups.append(("미장", universe.load_us(bool(cfg.get("ndx", True)), log=log)))
-    prices, leaders, turns = {}, [], []
+    prices, leaders, turns, pool = {}, [], [], []
     for label, uni in groups:
         log(f"===== {label} 스캔 ({len(uni)}종목) =====")
-        lt, tt = screener.run_scan(uni, bench, top_n=int(cfg.get("top") or 30), log=log, store=prices)
+        lt, tt = screener.run_scan(uni, bench, top_n=int(cfg.get("top") or 30), log=log, store=prices, rs90=pool)
         leaders.append(lt)
         turns.append(tt)
     cat = (lambda xs: pd.concat([x for x in xs if x is not None and not x.empty], ignore_index=True)
            if any(x is not None and not x.empty for x in xs) else pd.DataFrame())
     ldf, tdf = cat(leaders), cat(turns)
     bdf = buypoint.buy_table(ldf, tdf)
-    save_canslim_snapshot(ldf, tdf, bdf)
+    rdf = buypoint.rs90_table(pool)
+    save_canslim_snapshot(ldf, tdf, bdf, rs90=rdf)
     warns = health.check("canslim", [u for _, g in groups for u in g], prices, None, bench)
     n_now = int((bdf["action"] == buypoint.BUY_NOW).sum()) if not bdf.empty and "action" in bdf else 0
-    return {"주도주": len(ldf), "추세전환": len(tdf), "지금 매수": n_now}, warns
+    hit = rdf[rdf["rs90_order"] == 0] if not rdf.empty else rdf
+    return {"주도주": len(ldf), "추세전환": len(tdf), "지금 매수": n_now,
+            f"RS {buypoint.RS90}↑ 기술적 매수 조건": f"{len(hit)}종목" + (f" ({', '.join(hit['name'].head(6))})" if len(hit) else "")}, warns
 
 
 def run_earnings(log):

@@ -579,6 +579,58 @@ def annotate(rows: list[dict], prices: dict, markets: dict, bench: dict | None =
     return rows
 
 
+# ======================================================================
+# 🏅 RS 90↑ — 5년 백테스트에서 '기술적 매수 조건 + RS 90↑'이 가장 나았던 조합이라 따로 고른다
+# ======================================================================
+RS90 = 90
+RS90_HIT = "🏅 지금 해당 — 기술적 매수 조건 + RS 90↑"
+RS90_WAIT = "👀 돌파 대기 — 돌파하면 해당"
+RS90_MARKET = "⏸ 시장 대기 — 매수 구간이지만 시장 약세"
+RS90_CHASE = "✋ 추격 금지 — 피벗 부근 눌림 대기"
+RS90_WATCH = "· 관찰"
+RS90_BT = ("5년 백테스트(다음날 시가 매수·비용 반영, 2026-11 기준): '기술적 매수 조건 + RS 90↑'은 승률 44% · 평균 +3.6% "
+           "(같은 기간 지수 +1.9%) · 거래 85건. RS 80↑ 전체는 승률 41% · 지수 대비 +0.1%.")
+_NEAR = ("피벗 근접", "돌파(거래량 부족)", "피벗 위(돌파 미확인)")
+
+
+def rs90_group(r: dict):
+    """RS 90 이상 종목이 지금 어느 단계인지 → (구분 문구, 정렬 순서). RS 90 미만이면 None.
+    '지금 해당' = 백테스트한 조합 그대로: 거래량 동반 피벗 돌파 · 매수 범위(+5% 이내) · 시장 OK · 주가>50일선>200일선 · RS 90↑.
+    (실적 C·A 와 패턴 유효성은 그 백테스트에 들어 있지 않으므로 여기서도 조건으로 쓰지 않는다 — 🟢·🔵 모두 해당)"""
+    rs = r.get("rs")
+    if _missing(rs) or rs < RS90:
+        return None
+    st, act = r.get("bp_status"), str(r.get("action") or "")
+    strong = strong_stock(r)
+    if act == BUY_NOW or act.startswith("🔵"):
+        return RS90_HIT, 0
+    if strong and st in _NEAR:
+        return RS90_WAIT + (" (시장 확인 필요)" if "시장 확인 필요" in act else ""), 1
+    if strong and st == "매수 구간" and act.startswith(("⏸", "⚠")):
+        return RS90_MARKET, 2
+    if strong and st == "추격 금지":
+        return RS90_CHASE, 3
+    why = "추세 미달(주가>50일선>200일선 아님)" if strong is False else (st or "데이터 부족")
+    return f"{RS90_WATCH} — {why}", 4
+
+
+def rs90_table(rows) -> pd.DataFrame:
+    """분석한 종목(주도주·추세 전환 후보 전체, 점수로 자르기 전) 중 RS 90↑ 을 단계 순 → RS 높은 순으로."""
+    out, seen = [], set()
+    for r in rows or []:
+        g = rs90_group(r)
+        if g is None or r.get("ticker") in seen:
+            continue
+        seen.add(r.get("ticker"))
+        out.append({**r, "rs90_group": g[0], "rs90_order": g[1]})
+    df = pd.DataFrame(out)
+    if df.empty:
+        return df
+    df["_us"] = df["market"] == "US"
+    df = df.sort_values(["_us", "rs90_order", "rs", "cs_score"], ascending=[True, True, False, False]).drop(columns="_us")
+    return df.reset_index(drop=True)
+
+
 def buy_table(ldf: pd.DataFrame, tdf: pd.DataFrame):
     """주도주 + 추세전환 후보를 합쳐 '행동 우선순위 → 점수' 순으로 정렬."""
     parts = []

@@ -144,3 +144,43 @@ def test_pre_breakout_watch_split_and_reasons():
     for st, extra in (("추격 금지", {"ext": 0.08}), ("돌파 실패", {}), ("베이스 형성 중", {"ext": -0.12}),
                       ("베이스 없음", {}), ("베이스 너무 깊음", {})):
         assert buypoint.decide({"bp_status": st, "pivot": 100.0, **extra}, up, q)[1], st
+
+
+# ---------------------------------------------------------------- 🏅 RS 90↑
+def _r(**kw):
+    base = {"ticker": "A", "name": "A", "market": "US", "price": 110.0, "ma50": 100.0, "ma200": 90.0, "rs": 95,
+            "cs_score": 70.0, "bp_status": "매수 구간", "action": buypoint.BUY_NOW}
+    base.update(kw)
+    return base
+
+
+def test_rs90_group_stages():
+    g = buypoint.rs90_group
+    assert g(_r(rs=89)) is None and g(_r(rs=None)) is None and g(_r(rs=float("nan"))) is None   # RS 90 미만은 대상 아님
+    assert g(_r()) == (buypoint.RS90_HIT, 0) and g(_r(rs=90))[1] == 0
+    # 🔵(C·패턴 미충족)도 '지금 해당' — 백테스트한 조합에는 실적·패턴 조건이 없다
+    assert g(_r(action="🔵 기술적 매수 후보(C 미충족)")) == (buypoint.RS90_HIT, 0)
+    for st in ("피벗 근접", "돌파(거래량 부족)", "피벗 위(돌파 미확인)"):
+        assert g(_r(bp_status=st, action=buypoint.WATCH_OK)) == (buypoint.RS90_WAIT, 1)
+        assert g(_r(bp_status=st, action=buypoint.OBSERVE))[1] == 1           # 실적 미달로 '관찰만'이어도 이 조합에서는 돌파 대기
+    w = g(_r(bp_status="피벗 근접", action=buypoint.WATCH_OK + " (시장 확인 필요)"))
+    assert w[1] == 1 and "시장 확인 필요" in w[0]
+    assert g(_r(action="⏸ 시장 약세 — 보류")) == (buypoint.RS90_MARKET, 2)
+    assert g(_r(action="⚠ 시장 조정 — 소량만")) == (buypoint.RS90_MARKET, 2)
+    assert g(_r(bp_status="추격 금지", action="✋ 눌림 후 재진입 대기")) == (buypoint.RS90_CHASE, 3)
+    weak = g(_r(price=95.0, action="🟡 약한 신호(RS·추세 부족)"))               # 주가 < 50일선 → 추세 미달
+    assert weak[1] == 4 and "추세 미달" in weak[0]
+    base = g(_r(bp_status="베이스 형성 중", action="-"))
+    assert base[1] == 4 and "베이스 형성 중" in base[0]
+
+
+def test_rs90_table_orders_and_dedupes():
+    rows = [_r(ticker="LOW", rs=80),                                             # RS 90 미만 → 빠짐
+            _r(ticker="WAIT", rs=99, bp_status="피벗 근접", action=buypoint.WATCH_OK),
+            _r(ticker="HIT1", rs=91), _r(ticker="HIT2", rs=97), _r(ticker="HIT2", rs=97),   # 중복(주도주+추세전환)
+            _r(ticker="KR", market="KOSPI", rs=92, bp_status="베이스 형성 중", action="-")]
+    df = buypoint.rs90_table(rows)
+    assert list(df["ticker"]) == ["KR", "HIT2", "HIT1", "WAIT"]                  # 국장 먼저 → 단계 순 → RS 높은 순
+    assert list(df["rs90_order"]) == [4, 0, 0, 1] and df.loc[1, "rs90_group"] == buypoint.RS90_HIT
+    assert buypoint.rs90_table([]).empty and buypoint.rs90_table(None).empty and buypoint.rs90_table([_r(rs=50)]).empty
+

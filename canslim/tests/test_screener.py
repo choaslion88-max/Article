@@ -43,6 +43,19 @@ def test_scan():
     print(l[["ticker", "score", "rs", "C", "N", "L", "M"]].head())
     print(t[["ticker", "score", "rs", "rs_1m", "signals"]].head())
     assert screener.market_direction(bench["US"])["state"] == "상승 추세"
+    # 🏅 RS 90↑: 점수 상위로 자르기 전 후보 전체를 넘겨받아 표를 만든다 (top_n 을 줄여도 RS 90↑ 종목은 빠지지 않음)
+    import buypoint
+    pool = []
+    l2, _ = screener.run_scan(uni, bench, top_n=1, prices=prices, fundamentals_fn=fake, log=lambda m: None, rs90=pool)
+    assert len(l2) == 1 and len(pool) >= len(l2)
+    rdf = buypoint.rs90_table(pool)
+    all_rs = {}
+    screener.run_scan(uni, bench, top_n=30, prices=prices, fundamentals_fn=fake, log=lambda m: None, rs90=(big := []))
+    for r in big:
+        all_rs[r["ticker"]] = r["rs"]
+    want = {t for t, v in all_rs.items() if v >= buypoint.RS90}
+    assert want and set(rdf["ticker"]) == want, (sorted(want), sorted(rdf["ticker"]))
+    assert (rdf["rs"] >= buypoint.RS90).all() and {"rs90_group", "rs90_order", "action", "bp_status"} <= set(rdf.columns)
 
 
 def test_growth():

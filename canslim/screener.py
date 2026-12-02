@@ -552,8 +552,10 @@ def rs_from_ref(raw, region: str):
 
 
 def run_scan(universe: list[dict], bench: dict[str, pd.DataFrame], *, top_n=30,
-             log=print, progress=None, fundamentals_fn=None, prices=None, store: dict | None = None):
-    """universe: [{ticker, code, name, market}], 반환: (leaders_df, turnaround_df)"""
+             log=print, progress=None, fundamentals_fn=None, prices=None, store: dict | None = None,
+             rs90: list | None = None):
+    """universe: [{ticker, code, name, market}], 반환: (leaders_df, turnaround_df)
+    rs90 에 리스트를 주면, 분석한 후보 전체(점수 상위로 자르기 전)를 거기에 담는다 → buypoint.rs90_table 로 'RS 90↑' 표를 만든다."""
     fundamentals_fn = fundamentals_fn or fetch_fundamentals
     meta = {u["ticker"]: u for u in universe}
 
@@ -591,7 +593,8 @@ def run_scan(universe: list[dict], bench: dict[str, pd.DataFrame], *, top_n=30,
     lead_c = [r for r in rows if r["price"] > r["ma50"] > r["ma200"] and r["from_high"] >= -0.25
               and (r.get("rs") or 0) >= 70]
     lead_c.sort(key=lambda r: (r.get("rs") or 0), reverse=True)
-    lead_c = lead_c[: top_n * 3]
+    # RS 높은 순으로 3배수까지 + 그 밖의 RS 90↑ 종목은 빠짐없이 (🏅 RS 90↑ 탭이 점수와 무관하게 전부 보여 주도록)
+    lead_c = lead_c[: top_n * 3] + [r for r in lead_c[top_n * 3:] if (r.get("rs") or 0) >= buypoint.RS90]
 
     turn_c = []
     for r in rows:
@@ -630,6 +633,8 @@ def run_scan(universe: list[dict], bench: dict[str, pd.DataFrame], *, top_n=30,
     buypoint.annotate(leaders, prices, markets, bench)
     buypoint.annotate(turns, prices, markets, bench)
     stamp_rows(leaders + turns, prices)
+    if rs90 is not None:
+        rs90.extend(leaders + turns)
     ldf = pd.DataFrame(leaders)
     tdf = pd.DataFrame(turns)
     if not ldf.empty:
