@@ -7,6 +7,26 @@ CACHE = BASE / ".cache"
 KEY_FILE = BASE / "dart_key.txt"
 
 
+def read_json(path: Path):
+    """캐시 파일을 읽는다. 없거나 깨졌으면 None (다시 받게 한다)."""
+    import json
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def write_json(path: Path, val) -> None:
+    """UTF-8로, 임시 파일에 쓴 뒤 바꿔치기해서 쓰다 만 파일이 남지 않게 한다."""
+    import json
+    import os
+    import threading
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    tmp.write_text(json.dumps(val, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, path)
+
+
 def _default_log(msg: str) -> None:
     import sys
     if sys.stdout is not None:  # 창 모드 exe에는 stdout이 없다

@@ -23,7 +23,7 @@ REPORTS = {"11013": "03", "11012": "06", "11014": "09", "11011": "12"}  # 보고
 def api_key() -> str | None:
     k = os.environ.get("DART_API_KEY", "").strip()
     if not k and KEY_FILE.exists():
-        k = KEY_FILE.read_text().strip()
+        k = KEY_FILE.read_text(encoding="utf-8-sig").strip()
     return k or None
 
 
@@ -42,12 +42,11 @@ def _get(endpoint: str, **params) -> dict:
 
 
 def _load(path):
-    return json.loads(path.read_text()) if path.exists() else None
+    return paths.read_json(path)
 
 
 def _save(path, val):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(val, ensure_ascii=False))
+    paths.write_json(path, val)
 
 
 def _list(bgn: date, end: date, **params) -> list[dict]:

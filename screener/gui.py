@@ -257,7 +257,7 @@ class App:
             try:
                 self.q.put(("done", done, fn()))
             except BaseException as e:  # noqa: BLE001 - 창에서 오류를 보여 준다
-                self.q.put(("error", f"{e}", traceback.format_exc()))
+                self.q.put(("error", f"{type(e).__name__}: {e}", traceback.format_exc()))
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -381,7 +381,7 @@ class App:
         k = simpledialog.askstring("DART 인증키", "DART 오픈API 인증키 (opendart.fss.or.kr 에서 무료 발급)\n"
                                    f"입력한 키는 이 PC의 {paths.KEY_FILE.name} 에만 저장됩니다.", parent=self.root)
         if k and k.strip():
-            paths.KEY_FILE.write_text(k.strip())
+            paths.KEY_FILE.write_text(k.strip(), encoding="utf-8")
             self.status.set("DART 인증키를 저장했습니다.")
 
     def open_out(self):

@@ -30,7 +30,7 @@ def ensure_key(force: bool = False) -> None:
     print("스크린 A에는 DART 오픈API 인증키가 필요합니다 (opendart.fss.or.kr 에서 무료 발급).")
     k = input("인증키 입력 (없으면 Enter, 스크린 B만 실행): ").strip()
     if k:
-        KEY_FILE.write_text(k)
+        KEY_FILE.write_text(k, encoding="utf-8")
         print(f"저장: {KEY_FILE}")
 
 

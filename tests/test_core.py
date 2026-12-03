@@ -118,3 +118,18 @@ def test_dart_quarters_and_events():
     row = c.iloc[i0 + 1]
     assert row["a_fund"] and row["a_post_ret"] and row["a_vol"]
     assert abs(d["a_post"].iloc[i0 + 1] - 0.05) < 1e-9 and d["a_volx"].iloc[i0 + 1] == 2.0
+
+
+def test_cache_survives_corrupt_file(tmp_path):
+    from screener import paths
+
+    p = tmp_path / "c" / "x.json"
+    assert paths.read_json(p) is None            # 없는 파일
+    p.parent.mkdir()
+    p.write_bytes(b"")                           # 쓰다 만 빈 파일
+    assert paths.read_json(p) is None
+    p.write_bytes("삼성".encode("cp949"))          # 예전 방식(cp949)으로 저장된 파일
+    assert paths.read_json(p) is None
+    paths.write_json(p, {"name": "삼성전자㈜ ⓢ"})
+    assert paths.read_json(p) == {"name": "삼성전자㈜ ⓢ"}
+    assert list(p.parent.iterdir()) == [p]       # 임시 파일이 남지 않는다

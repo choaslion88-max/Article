@@ -9,7 +9,7 @@ from pathlib import Path
 import pandas as pd
 import requests
 
-from .paths import CACHE
+from .paths import CACHE, read_json, write_json
 H = {"User-Agent": "Mozilla/5.0"}
 INDEX = {"KOSPI": "^KS11", "KOSDAQ": "^KQ11"}
 SUFFIX = {"KOSPI": ".KS", "KOSDAQ": ".KQ"}
@@ -32,12 +32,12 @@ def _get(url: str, tries: int = 4):
 def _cached(name: str, fetch):
     """당일 캐시가 있으면 읽고, 없으면 fetch() 결과를 저장한다."""
     p = CACHE / date.today().isoformat() / name
-    if p.exists():
-        return json.loads(p.read_text())
+    val = read_json(p)
+    if val is not None:
+        return val
     val = fetch()
     if val is not None:
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(json.dumps(val, ensure_ascii=False))
+        write_json(p, val)
     return val
 
 
