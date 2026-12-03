@@ -7,3 +7,4 @@ dart_key.txt
 build/
 dist/
 *.spec
+selftest.log
