@@ -19,10 +19,17 @@ jobs:
           python-version: "3.12"
       - run: pip install -r requirements.txt pyinstaller
       - run: python -m pytest -q tests
-      - run: pyinstaller --onefile --console --name kr-screener screener_app.py
-      - name: Smoke test
-        run: dist\kr-screener.exe scan --help
+      - name: Build exe (창 모드)
+        run: python -m PyInstaller --noconfirm --onefile --windowed --name Swing_Screener --collect-data certifi screener_app.py
+      - name: Smoke test exe (실제 Windows에서 창 생성·표 채우기 확인)
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $p = Start-Process -FilePath dist\Swing_Screener.exe -ArgumentList "--selftest" -Wait -PassThru
+          Get-Content dist\selftest.log -ErrorAction SilentlyContinue
+          if ($p.ExitCode -ne 0 -or -not (Test-Path dist\selftest.log)) { exit 1 }
+          Remove-Item dist\selftest.log
       - uses: actions/upload-artifact@v4
         with:
-          name: kr-screener-windows
-          path: dist/kr-screener.exe
+          name: Swing_Screener-windows
+          path: dist/Swing_Screener.exe

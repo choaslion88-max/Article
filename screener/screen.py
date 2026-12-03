@@ -4,7 +4,7 @@ from datetime import date, timedelta
 import numpy as np
 import pandas as pd
 
-from . import dart, data
+from . import dart, data, paths
 from .config import Config
 from .indicators import add_indicators, market_uptrend
 
@@ -103,19 +103,23 @@ def fill_recent_from_naver(events: dict[str, list[dict]], days: int = 20) -> Non
 
 def load_market(cfg: Config, years: int, earnings: bool = False, naver_fill: bool = False):
     """유니버스, 종목별 (지표, 조건), 실적 이벤트를 준비한다."""
+    paths.say("종목 목록과 지수 시세를 받는 중")
     uni = data.universe(cfg.min_mktcap)
     idx = {m: data.ohlcv(s, years) for m, s in data.INDEX.items()}
     missing = [m for m, d in idx.items() if d is None]
     if missing:
         raise RuntimeError(f"지수 시세를 받지 못했습니다: {missing}")
     uni["symbol"] = uni["code"] + uni["market"].map(data.SUFFIX)
+    paths.say(f"일봉 시세를 받는 중 ({len(uni)}종목)")
     px = data.ohlcv_many(uni["symbol"].tolist(), years)
     events = {}
     if earnings:
+        paths.say("DART 실적 공시일과 분기 재무를 받는 중")
         start = date.today() - timedelta(days=365 * years + 120)
         events = dart.earnings_events(uni["code"].tolist(), start)
         if naver_fill:
             fill_recent_from_naver(events)
+    paths.say("지표와 조건을 계산하는 중")
     frames = {}
     for r in uni.itertuples():
         d = px.get(r.symbol)

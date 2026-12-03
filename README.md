@@ -10,15 +10,26 @@ Only public bulletin URLs and diagnostic code are used; no Telegram credentials 
 
 ### Windows exe
 
-GitHub의 Actions 탭 → "Build Windows exe" → 최신 실행 → Artifacts의 `kr-screener-windows`를 내려받아 압축을 풀고 `kr-screener.exe`를 실행하면 메뉴가 뜹니다. 처음 실행할 때 DART 인증키를 물어보고 exe 옆 `dart_key.txt`에 저장합니다. 결과 CSV는 exe 옆 `out/`에 저장됩니다.
+GitHub의 Actions 탭 → "Build Windows exe" → 최신 실행 → Artifacts의 `Swing_Screener-windows`를 내려받아 압축을 풀고 `Swing_Screener.exe`를 실행하면 창이 뜹니다.
 
-스크린 A 백테스트는 첫 실행에서 DART 재무를 받느라 30분가량 걸리고, 이후에는 캐시(`.cache/`)를 씁니다.
+- **오늘 스캔**: 스크린 A·B 통과 종목을 탭별 표로 보여 줍니다. 종목을 더블클릭하면 네이버 증권이 열립니다.
+- **스크린 A/B 백테스트**: 조건을 하나씩 뺐을 때의 성과, 연도별 성과, 거래 내역을 보여 줍니다.
+- **DART 인증키**: 버튼으로 입력하면 exe 옆 `dart_key.txt`에 저장됩니다. 없으면 스크린 B만 동작합니다.
+- 결과 CSV는 exe 옆 `out/`, 캐시는 `.cache/`에 저장됩니다.
+
+스크린 A 백테스트는 첫 실행에서 DART 재무를 받느라 30분가량 걸리고, 이후에는 캐시를 씁니다.
 
 ### 파이썬으로 실행
 
 ```bash
 pip install -r requirements.txt
 ```
+
+```bash
+python screener_app.py
+```
+
+창 없이 명령줄로 쓰려면:
 
 ```bash
 python -m screener scan

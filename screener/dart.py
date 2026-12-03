@@ -12,6 +12,7 @@ from datetime import date, timedelta
 import pandas as pd
 import requests
 
+from . import paths
 from .paths import CACHE, KEY_FILE
 
 API = "https://opendart.fss.or.kr/api/"
@@ -141,7 +142,7 @@ def accounts(periods: list[tuple[int, str]], corps: list[str], batch: int = 50, 
                 or (store[c].get("op") is None and not settled and store[c].get("asof") != today)]
         tasks += [(y, r, need[i:i + batch]) for i in range(0, len(need), batch)]
     if tasks:
-        print(f"DART 재무 수집: 요청 {len(tasks)}건 (처음 한 번만 오래 걸립니다)", flush=True)
+        paths.say(f"DART 재무 수집: 요청 {len(tasks)}건 (처음 한 번만 오래 걸립니다)")
 
     def fetch(t):
         y, r, b = t
@@ -149,9 +150,11 @@ def accounts(periods: list[tuple[int, str]], corps: list[str], batch: int = 50, 
         return t, _parse_accounts(rows)
 
     with ThreadPoolExecutor(workers) as ex:
-        for (y, r, b), got in ex.map(fetch, tasks):
+        for n, ((y, r, b), got) in enumerate(ex.map(fetch, tasks), 1):
             for c in b:
                 stores[(y, r)][c] = {**got.get(c, {}), "asof": today}
+            if n % 10 == 0 or n == len(tasks):
+                paths.say(f"DART 재무 수집 {n}/{len(tasks)}")
     for (y, r) in {(t[0], t[1]) for t in tasks}:
         _save(DIR / f"fin_{y}_{r}.json", stores[(y, r)])
     return stores
