@@ -20,8 +20,8 @@ import pandas as pd
 import datacache
 import health
 
-APPS = {"canslim": "CAN SLIM", "earnings": "실적 스크리너(모멘텀+변곡점)"}
-DEFAULT_TIME = {"canslim": "07:10", "earnings": "07:30"}   # 미장 마감 뒤 · 국장 개장 전
+APPS = {"canslim": "CAN SLIM", "earnings": "실적 스크리너(모멘텀+변곡점)", "leaders": "주도주 스크리너(RS × 실적 성장)"}
+DEFAULT_TIME = {"canslim": "07:10", "earnings": "07:30", "leaders": "07:50"}   # 미장 마감 뒤 · 국장 개장 전
 LOCK_WAIT = 3 * 3600           # 다른 자동 스캔을 최대 3시간까지 기다림
 LOCK_STALE = 4 * 3600          # 4시간 넘은 잠금은 비정상 종료로 보고 무시
 
@@ -148,7 +148,16 @@ def run_earnings(log):
     return earnscan.summary(out), out["warnings"]
 
 
-RUNNERS = {"canslim": run_canslim, "earnings": run_earnings}
+def run_leaders(log):
+    """주도주 스크리너 — 화면과 같은 엔진(leader.scan_all). 보유 종목 점검 결과도 요약에 담긴다."""
+    import leader
+    cfg = leader.load_settings()
+    datacache.ENABLED = bool(cfg.get("use_cache", True))
+    out = leader.scan_all(cfg, log=log)
+    return leader.summary(out), out["warnings"]
+
+
+RUNNERS = {"canslim": run_canslim, "earnings": run_earnings, "leaders": run_leaders}
 
 
 # ======================================================================

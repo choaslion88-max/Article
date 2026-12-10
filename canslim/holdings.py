@@ -45,17 +45,18 @@ def path():
     return os.path.join(ei.data_dir(), "holdings.json")
 
 
-def load() -> list[dict]:
+def load(file: str | None = None) -> list[dict]:
+    """file 을 주면 그 파일에서 (주도주 스크리너는 보유 목록을 따로 둔다)."""
     try:
-        with open(path(), encoding="utf-8") as f:
+        with open(file or path(), encoding="utf-8") as f:
             items = json.load(f)
         return [h for h in items if isinstance(h, dict) and h.get("ticker")]
     except (OSError, ValueError):
         return []
 
 
-def save(items: list[dict]):
-    with open(path(), "w", encoding="utf-8") as f:
+def save(items: list[dict], file: str | None = None):
+    with open(file or path(), "w", encoding="utf-8") as f:
         json.dump([{k: h.get(k) for k in FIELDS} for h in items], f, ensure_ascii=False, indent=1)
 
 

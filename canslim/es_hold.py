@@ -49,7 +49,7 @@ def fmt(key, r):
         return fmt_price(v, r)
     if key in ("pnl", "to_stop", "fy1_rev30"):
         return f"{v * 100:+.1f}%"
-    if key in ("days", "qty"):
+    if key in ("days", "qty", "rs"):
         return f"{v:,.0f}"
     return str(v)
 
@@ -59,11 +59,21 @@ def fmt_price(v, r):
 
 
 class HoldingsPanel(ttk.Frame):
-    """host = es_app.App (out · log · lookup · chart_ticker · open_search · search_index 를 쓴다)."""
+    """host = 통합 창 (out · log · lookup · chart_ticker · open_search · search_index 를 쓴다).
+    주도주 스크리너는 보유 목록 파일·점검 규칙·칸이 달라서 load/save/evaluate/cols/intro 를 따로 넘긴다."""
 
-    def __init__(self, parent, host):
+    def __init__(self, parent, host, *, load=None, save=None, evaluate=None, cols=None, intro=None, left=None,
+                 stop_hint=None, detail_label="🔎 두 전략 판정 보기"):
         super().__init__(parent)
         self.host = host
+        self.load_items = load or holdings.load
+        self.save_items = save or holdings.save
+        self.evaluate = evaluate or holdings.evaluate
+        self.cols = cols or COLS
+        self.left = left or LEFT
+        self.intro = intro or INTRO
+        self.stop_hint = stop_hint or f"손절가 (선택 — 비우면 매수가 −{holdings.DEFAULT_STOP:.0%})"
+        self.detail_label = detail_label
         self.rows: dict = {}
         self.df = pd.DataFrame()
         self._build()
@@ -77,16 +87,16 @@ class HoldingsPanel(ttk.Frame):
         ttk.Button(bar, text="수정", command=self.edit).pack(side="left", padx=4)
         ttk.Button(bar, text="삭제", command=self.delete).pack(side="left")
         ttk.Button(bar, text="📈 차트", command=self._chart).pack(side="left", padx=(12, 4))
-        ttk.Button(bar, text="🔎 두 전략 판정 보기", command=self._detail).pack(side="left")
+        ttk.Button(bar, text=self.detail_label, command=self._detail).pack(side="left")
         self.sum_lbl = ttk.Label(bar, foreground="#333")
         self.sum_lbl.pack(side="left", padx=14)
-        ttk.Label(self, text=INTRO, foreground="#555", padding=(8, 2, 8, 4), justify="left").pack(fill="x")
+        ttk.Label(self, text=self.intro, foreground="#555", padding=(8, 2, 8, 4), justify="left").pack(fill="x")
         frame = ttk.Frame(self)
         frame.pack(fill="both", expand=True, padx=8, pady=(0, 6))
-        tree = ttk.Treeview(frame, columns=[c[0] for c in COLS], show="headings", selectmode="browse")
-        for key, title, w in COLS:
+        tree = ttk.Treeview(frame, columns=[c[0] for c in self.cols], show="headings", selectmode="browse")
+        for key, title, w in self.cols:
             tree.heading(key, text=title)
-            tree.column(key, width=w, minwidth=40, anchor="w" if key in LEFT else "center", stretch=False)
+            tree.column(key, width=w, minwidth=40, anchor="w" if key in self.left else "center", stretch=False)
         ys = ttk.Scrollbar(frame, orient="vertical", command=tree.yview)
         xs = ttk.Scrollbar(frame, orient="horizontal", command=tree.xview)
         tree.configure(yscrollcommand=ys.set, xscrollcommand=xs.set)
@@ -105,12 +115,12 @@ class HoldingsPanel(ttk.Frame):
     # ------------------------------------------------------------------ 표
     def show(self, out, items=None):
         """보유 종목을 점검해 표를 채운다. 반환 점검표(DataFrame). items 를 주면 저장 파일 대신 그것을 쓴다."""
-        items = holdings.load() if items is None else items
+        items = self.load_items() if items is None else items
         self.items = items
-        self.df = holdings.evaluate(items, out)
+        self.df = self.evaluate(items, out)
         self.tree.delete(*self.tree.get_children())
         self.rows = {}
-        keys = [k for k, _, _ in COLS]
+        keys = [k for k, _, _ in self.cols]
         allvals = []
         for i, r in enumerate(self.df.to_dict("records") if not self.df.empty else []):
             iid = f"h{i}"
@@ -121,7 +131,8 @@ class HoldingsPanel(ttk.Frame):
         if allvals:
             if not hasattr(self, "_font"):
                 self._font = tkfont.Font(family=FONT[0], size=10, weight="bold")
-            uitable.autosize(self.tree, COLS, allvals, self._font, floor=lambda key, w: w if key in LEFT else 40, cap=900)
+            uitable.autosize(self.tree, self.cols, allvals, self._font,
+                             floor=lambda key, w: w if key in self.left else 40, cap=900)
         self.sum_lbl.configure(text=holdings.summary(self.df) or "보유 종목이 없습니다 — '＋ 보유 종목 추가'로 넣으세요.")
         return self.df
 
@@ -163,7 +174,7 @@ class HoldingsPanel(ttk.Frame):
         if not r:
             return
         if messagebox.askyesno("삭제", f"{r.get('name')} ({r['ticker']}) 을(를) 보유 종목에서 뺄까요?", parent=self):
-            holdings.save(holdings.remove(holdings.load(), r["ticker"]))
+            self.save_items(holdings.remove(self.load_items(), r["ticker"]))
             self.refresh()
 
     def saved(self, item):
@@ -199,7 +210,7 @@ class HoldingDialog(tk.Toplevel):
         self.sel_lbl.grid(row=2, column=1, columnspan=2, sticky="w")
         self.vars = {}
         fields = (("buy_price", "매수가 *"), ("buy_date", "매수일"), ("qty", "수량 (선택)"),
-                  ("stop", f"손절가 (선택 — 비우면 매수가 −{holdings.DEFAULT_STOP:.0%})"), ("memo", "메모 (선택)"))
+                  ("stop", panel.stop_hint), ("memo", "메모 (선택)"))
         for i, (k, lab) in enumerate(fields, start=3):
             ttk.Label(f, text=lab).grid(row=i, column=0, sticky="w", pady=3, padx=(0, 8))
             v = tk.StringVar(value="" if old is None or _nan(old.get(k)) else
@@ -256,11 +267,11 @@ class HoldingDialog(tk.Toplevel):
             messagebox.showwarning("알림", "종목을 찾아서 고르세요.", parent=self)
             return
         try:
-            items = holdings.upsert(holdings.load(), {**self.stock, **{k: v.get() for k, v in self.vars.items()}})
+            items = holdings.upsert(self.panel.load_items(), {**self.stock, **{k: v.get() for k, v in self.vars.items()}})
         except ValueError as e:
             messagebox.showwarning("알림", str(e), parent=self)
             return
-        holdings.save(items)
+        self.panel.save_items(items)
         item = next(h for h in items if h["ticker"] == str(self.stock["ticker"]).upper())
         self.destroy()
         self.panel.saved(item)

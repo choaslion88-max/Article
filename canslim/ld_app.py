@@ -1,0 +1,729 @@
+"""주도주 스크리너 (강한 주가 × 실적 성장 · 국장 · 미장) — Tkinter GUI.
+
+  ⭐ 주도주 후보 : RS 기준(미장 90↑ / 국장 80~94) + 실적 성장(분기 EPS +25%↑·흑자 전환)
+  🔍 전체 종목   : 모든 종목의 조건별 충족 여부와 후보가 아닌 이유
+  💼 보유 종목   : RS 가 70 아래로 내려가면 매도 검토 (검증한 매도 기준)
+  📈 추적        : 후보로 뽑힌 종목의 이후 성과
+  📊 검증 근거   : 이 규칙을 정한 근거 (leader_bt.py 결과 요약)
+엔진은 leader.py.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import os
+import queue
+import sys
+import threading
+import traceback
+import webbrowser
+import tkinter as tk
+import tkinter.font as tkfont
+from tkinter import ttk, messagebox, filedialog
+
+import pandas as pd
+
+import autoscan
+import datacache
+import earnmom as em
+import es_hold
+import health
+import holdings
+import leader as ld
+import quality
+import stocksearch
+import uitable
+
+APP_TITLE = "주도주 스크리너 (강한 주가 × 실적 성장 · 국장 · 미장)"
+APP_KEY = "leaders"
+IS_WIN = sys.platform.startswith("win")
+FONT = ("Malgun Gothic", 10) if IS_WIN else ("TkDefaultFont", 10)
+
+CAND_COLS = [
+    ("tier", "판정", 150), ("market", "시장", 65), ("code", "코드", 80), ("name", "종목명", 170), ("price", "현재가", 90),
+    ("rs", "RS", 45), ("q_txt", "분기 EPS(전년비)", 120), ("a_txt", "직전 연도 EPS", 110), ("g_basis", "실적 기준", 85),
+    ("risk_txt", "⚠ 위험 점검", 340), ("earn_txt", "다음 실적 발표", 135), ("notes", "참고", 230),
+    ("est_txt", "애널 전망치 30일 (참고 — 미검증)", 250), ("why", "판정 사유", 440), ("chart_txt", "차트 (참고)", 210),
+    ("value_txt", "거래대금(50일 평균)", 130), ("industry_txt", "업종", 190),
+]
+ALL_COLS = [
+    ("market", "시장", 65), ("code", "코드", 80), ("name", "종목명", 170), ("price", "현재가", 90), ("tier", "판정", 150),
+    ("rs", "RS", 45), ("rs_mark", "RS 기준", 85), ("g_mark", "실적 성장", 85), ("q_txt", "분기 EPS(전년비)", 120),
+    ("a_txt", "직전 연도 EPS", 110), ("why", "판정 사유 (후보가 아니면 그 이유)", 460), ("risk_txt", "⚠ 위험 점검", 340),
+    ("est_txt", "애널 전망치 30일 (참고)", 240), ("earn_txt", "다음 실적 발표", 135), ("chart_txt", "차트 (참고)", 210),
+    ("industry_txt", "업종", 190), ("error", "조회 오류", 220),
+]
+HOLD_COLS = [
+    ("status", "상태", 105), ("market", "시장", 65), ("code", "코드", 80), ("name", "종목명", 170),
+    ("buy_price", "매수가", 90), ("price", "현재가", 90), ("pnl", "수익률", 75), ("days", "보유일", 60), ("rs", "RS", 50),
+    ("alerts", "점검 내용 (🔴 매도 검토 · 🟡 주의)", 600), ("tier", "지금 판정", 150), ("g_both", "실적 (분기 · 연간)", 200),
+    ("earn_date", "다음 실적 발표", 110), ("buy_date", "매수일", 95), ("qty", "수량", 70), ("memo", "메모", 220),
+]
+HOLD_LEFT = {"status", "name", "alerts", "tier", "g_both", "memo"}
+HOLD_INTRO = (
+    f"산 종목을 넣어 두면 스캔할 때마다(⏰ 자동 스캔 포함) 점검합니다.   🔴 매도 검토 = RS 가 {ld.EXIT_RS} 아래로 내려감 (검증한 매도 기준) · 직접 정한 손절가 이탈   "
+    f"🟡 주의 = 실적 성장 조건 이탈 · 매수가 대비 -{ld.LOSS_WARN:.0%} · 전망치 하향 · 위험 점검 사유\n"
+    "수익이 많이 났다고 팔라고 하지 않습니다 — 검증에서 +20% 익절은 오르는 종목을 일찍 팔아 수익을 깎았습니다. "
+    "손절가는 선택이고(검증에서 좁은 손절은 수익을 깎았습니다), 스캔 범위 밖의 보유 종목도 함께 조회합니다.")
+TRK_SUM_COLS = [("선정일", "선정일", 95), ("목록", "목록", 170), ("종목수", "종목 수", 65), ("평균수익률", "평균 수익률", 95),
+                ("같은기간지수", "같은 기간 지수", 110), ("평균초과수익", "평균 초과수익", 105), ("지수초과비율", "지수 초과 비율", 105)]
+TRK_DET_COLS = [("선정일", "선정일", 95), ("목록", "목록", 170), ("market", "시장", 65), ("ticker", "티커", 90),
+                ("name", "종목명", 170), ("선정가", "선정가", 90), ("현재가", "현재가", 90), ("수익률", "수익률", 80),
+                ("같은기간 지수", "같은 기간 지수", 110), ("초과수익", "초과수익", 85)]
+LEFT = {"tier", "name", "risk_txt", "notes", "est_txt", "why", "chart_txt", "industry_txt", "error", "목록", "q_txt", "a_txt"}
+PRICE = {"price", "선정가", "현재가"}
+PCT = {"수익률", "같은 기간 지수", "초과수익", "평균수익률", "같은기간지수", "평균초과수익"}
+TAGS = {ld.CORE: "core", ld.RISK: "risk", ld.WATCH: "watch"}
+
+
+def _nan(v):
+    return v is None or (isinstance(v, float) and pd.isna(v))
+
+
+def fmt(key, row):
+    v = row.get(key)
+    if _nan(v) or v == "":
+        return "-"
+    if key in PRICE:
+        return f"{v:,.0f}" if row.get("market") != "US" and v >= 1000 else f"{v:,.2f}"
+    if key in PCT:
+        return f"{v * 100:+.1f}%"
+    if key == "지수초과비율":
+        return f"{v * 100:.0f}%"
+    if key in ("rs", "종목수"):
+        return f"{v:.0f}"
+    return str(v)
+
+
+def enrich(df: pd.DataFrame):
+    """표에 보여 줄 문구 칸을 붙인다."""
+    if df is None or df.empty:
+        return df
+    df = df.copy()
+    recs = df.to_dict("records")
+
+    def chart(r):
+        a, b = r.get("above_50"), r.get("above_200")
+        t = "추세 -" if _nan(a) or _nan(b) else ("추세 ✔" if a and b else "추세 ✘")
+        fh, r10 = r.get("from_high"), r.get("ret_10d")
+        return (t + ("" if _nan(fh) else f" · 고점 대비 {fh * 100:+.0f}%") + ("" if _nan(r10) else f" · 10일 {r10 * 100:+.0f}%"))
+
+    def ind(r):
+        return " / ".join(x for x in (r.get("sector"), r.get("industry")) if isinstance(x, str) and x) or "-"
+    disp = [quality.display(r) for r in recs]
+    df["chart_txt"] = [chart(r) for r in recs]
+    df["industry_txt"] = [ind(r) for r in recs]
+    df["earn_txt"] = [d["earn_txt"] for d in disp]
+    df["value_txt"] = [d["value_txt"] for d in disp]
+    df["rs_mark"] = [{"in": "✔", "near": "조금 부족", "hot": "과열(95↑)", "out": "✘", "na": "-"}.get(r.get("rs_state"), "-") for r in recs]
+    df["g_mark"] = ["자료 없음" if _nan(r.get("g_ok")) else ("✔" if r.get("g_ok") else "✘") for r in recs]
+    if "code" not in df:
+        df["code"] = df["ticker"]
+    return df
+
+
+class App(tk.Tk):
+    def __init__(self):
+        super().__init__()
+        self.title(APP_TITLE)
+        self.geometry("1480x920")
+        self.option_add("*Font", FONT)
+        style = ttk.Style(self)
+        try:
+            style.theme_use("vista" if IS_WIN else "clam")
+        except tk.TclError:
+            pass
+        style.configure("Treeview", rowheight=24)
+        self.q: queue.Queue = queue.Queue()
+        self.cfg = ld.load_settings()
+        self.out: dict | None = None
+        self.prices: dict = {}
+        self.bench: dict = {}
+        self.busy = False
+        self.rowdata: dict = {}
+        self.trk: tuple = (pd.DataFrame(), pd.DataFrame())
+        self._find_state = ("", 0)
+        self._build()
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
+        self.after(100, self._poll)
+        self.after(600, lambda: autoscan.startup_notice(APP_KEY, self.log, self))
+
+    # ------------------------------------------------------------------ UI
+    def _build(self):
+        c = self.cfg
+        top = ttk.Frame(self, padding=(8, 8, 8, 2))
+        top.pack(fill="x")
+        self.var_kr = tk.BooleanVar(value=c["kr"])
+        self.var_us = tk.BooleanVar(value=c["us"])
+        ttk.Checkbutton(top, text="국장 시총 상위", variable=self.var_kr).pack(side="left")
+        self.var_kr_n = tk.StringVar(value=c["kr_n"])
+        ttk.Combobox(top, textvariable=self.var_kr_n, values=["100", "200", "300", "500", "800"], width=5,
+                     state="readonly").pack(side="left")
+        ttk.Label(top, text="종목   ").pack(side="left")
+        ttk.Checkbutton(top, text="미장 S&P500", variable=self.var_us).pack(side="left")
+        self.var_ndx = tk.BooleanVar(value=c["ndx"])
+        self.var_mid = tk.BooleanVar(value=c["mid"])
+        self.var_small = tk.BooleanVar(value=c["small"])
+        ttk.Checkbutton(top, text="+나스닥100", variable=self.var_ndx).pack(side="left")
+        ttk.Checkbutton(top, text="+중형주 S&P400", variable=self.var_mid).pack(side="left")
+        ttk.Checkbutton(top, text="+소형주 S&P600", variable=self.var_small).pack(side="left")
+        self.btn = ttk.Button(top, text="▶ 스캔 시작", command=self.start)
+        self.btn.pack(side="left", padx=10)
+        ttk.Button(top, text="CSV 저장", command=self.save_csv).pack(side="left")
+        ttk.Button(top, text="도움말", command=self.help).pack(side="left", padx=4)
+        self.var_cache = datacache.tk_controls(top, bool(c.get("use_cache", True)), self.log)
+        autoscan.tk_button(top, APP_KEY, self.log, before_save=self.save_settings)
+
+        prog = ttk.Frame(self, padding=(8, 2))
+        prog.pack(fill="x")
+        ttk.Label(prog, text="🔎 종목 찾기").pack(side="left")
+        self.var_find = tk.StringVar()
+        self.ent_find = ttk.Entry(prog, textvariable=self.var_find, width=18)
+        self.ent_find.pack(side="left", padx=(6, 2))
+        self.ent_find.bind("<Return>", lambda e: self.find())
+        ttk.Button(prog, text="찾기", width=5, command=self.find).pack(side="left", padx=(0, 12))
+        self.bind("<Control-f>", lambda e: (self.ent_find.focus_set(), self.ent_find.select_range(0, "end")))
+        self.pbar = ttk.Progressbar(prog, mode="determinate")
+        self.pbar.pack(side="left", fill="x", expand=True)
+        self.plabel = ttk.Label(prog, text="대기 중", width=52)
+        self.plabel.pack(side="left", padx=6)
+
+        logf = ttk.Frame(self, padding=(8, 0, 8, 8))
+        logf.pack(fill="x", side="bottom")
+        self.log_txt = tk.Text(logf, height=6, state="disabled", bg="#f6f6f6")
+        self.log_txt.pack(fill="x")
+
+        self.nb = ttk.Notebook(self)
+        self.nb.pack(fill="both", expand=True, padx=8, pady=4)
+        self.t_cand = self._tree(self.nb, CAND_COLS)
+        ttk.Label(self.t_cand.master, foreground="#444", padding=(4, 3), justify="left", wraplength=1440, text=(
+            f"⭐ 주도주 후보 = RS 기준(미장 {ld.US_RS_MIN}↑ / 국장 {ld.KR_RS_MIN}~{ld.KR_RS_MAX - 1}) + 실적 성장(분기 EPS 전년비 +{ld.GROWTH_MIN:.0%}↑ 또는 흑자 전환).   "
+            "⚠ 위험 확인 = 조건은 맞지만 실적 발표 7일 이내·희석·영업현금흐름 적자·거래대금 부족.   👀 관찰 = RS 가 조금 모자라거나, 국장 RS 95↑(과열), 실적 자료 없음.\n"
+            "돌파를 기다리지 않습니다. 후보 가운데 10~20종목으로 나눠 사는 방식을 검증했습니다(승률이 높은 방식이 아니라, 소수의 큰 상승이 수익을 만드는 방식). "
+            f"파는 기준은 💼 보유 종목 탭: RS 가 {ld.EXIT_RS} 아래로 내려갈 때. 근거는 📊 검증 근거 탭.")).grid(
+            row=2, column=0, columnspan=2, sticky="w")
+        self.nb.add(self.t_cand.master, text="  ⭐ 주도주 후보  ")
+        self.t_all = self._tree(self.nb, ALL_COLS)
+        self.nb.add(self.t_all.master, text="  🔍 전체 종목 (조건별 ✔/✘)  ")
+        self.hold = es_hold.HoldingsPanel(
+            self.nb, self, load=lambda: holdings.load(ld.holdings_path()),
+            save=lambda items: holdings.save(items, ld.holdings_path()), evaluate=ld.evaluate_holdings,
+            cols=HOLD_COLS, intro=HOLD_INTRO, left=HOLD_LEFT, stop_hint="손절가 (선택 — 비워 두면 RS 기준으로만 점검)",
+            detail_label="🔎 전체 표에서 판정 사유 보기")
+        self.nb.add(self.hold, text="  💼 보유 종목 (매도 점검)  ")
+        self.nb.add(self._trk_tab(), text="  📈 추적 (후보의 이후 성과)  ")
+        ev = tk.Text(self.nb, wrap="none", padx=12, pady=10, bg="#fbfbfb")
+        ev.insert("1.0", ld.EVIDENCE)
+        ev.configure(state="disabled", font=(("Consolas", 10) if IS_WIN else ("TkFixedFont", 10)))
+        self.nb.add(ev, text="  📊 검증 근거  ")
+
+        self.menu = tk.Menu(self, tearoff=0)
+        self.menu.add_command(label="📈 차트 보기", command=lambda: self._chart(self._mt))
+        self.menu.add_command(label="💼 보유 종목에 추가", command=lambda: self._to_hold(self._mt))
+        self.menu.add_separator()
+        self.menu.add_command(label="🔎 야후 실적·전망 페이지", command=lambda: self._web(self._mt, "yahoo"))
+        self.menu.add_command(label="🌐 네이버금융 / Finviz", command=lambda: self._web(self._mt, "home"))
+        self._mt = None
+        self.log("RS(주가 강도)와 실적 성장이 함께 있는 종목을 고릅니다. 종목 더블클릭 = 차트, 오른쪽 클릭 = 메뉴(보유 종목에 추가), Ctrl+F = 종목 찾기.")
+        self.log("※ 투자 참고용이며 투자 권유가 아닙니다. 과거 4년 검증 결과이고 앞으로도 통한다는 보장은 없습니다 — 📊 검증 근거 탭의 한계를 꼭 읽어 보세요.")
+
+    def _trk_tab(self):
+        f = ttk.Frame(self.nb)
+        bar = ttk.Frame(f, padding=(6, 6, 6, 2))
+        bar.pack(fill="x")
+        ttk.Button(bar, text="🔄 추적 새로고침", command=self.refresh_tracking).pack(side="left")
+        ttk.Label(bar, foreground="#555", text="   스캔할 때마다 ⭐ 후보·⚠ 위험 확인 종목을 기록합니다. 선정일 가격 대비 지금까지의 수익률을 같은 기간 지수와 비교합니다 "
+                                               "(매도 규칙은 반영하지 않은 단순 보유 기준).").pack(side="left")
+        pw = ttk.PanedWindow(f, orient="vertical")
+        pw.pack(fill="both", expand=True)
+        self.t_trs = self._tree(pw, TRK_SUM_COLS, height=7)
+        self.t_trd = self._tree(pw, TRK_DET_COLS)
+        pw.add(self.t_trs.master, weight=1)
+        pw.add(self.t_trd.master, weight=2)
+        return f
+
+    def _tree(self, parent, cols, height=None):
+        frame = ttk.Frame(parent)
+        tree = ttk.Treeview(frame, columns=[c[0] for c in cols], show="headings", **({"height": height} if height else {}))
+        for key, title, w in cols:
+            tree.heading(key, text=title, command=lambda k=key, t=tree: self._sort(t, k, False))
+            tree.column(key, width=w, minwidth=40, anchor="w" if key in LEFT else "center", stretch=False)
+        ys = ttk.Scrollbar(frame, orient="vertical", command=tree.yview)
+        xs = ttk.Scrollbar(frame, orient="horizontal", command=tree.xview)
+        tree.configure(yscrollcommand=ys.set, xscrollcommand=xs.set)
+        tree.grid(row=0, column=0, sticky="nsew")
+        ys.grid(row=0, column=1, sticky="ns")
+        xs.grid(row=1, column=0, sticky="ew")
+        frame.rowconfigure(0, weight=1)
+        frame.columnconfigure(0, weight=1)
+        tree.tag_configure("core", background="#c8f7c5", font=(FONT[0], 10, "bold"))
+        tree.tag_configure("risk", background="#ffe08a", font=(FONT[0], 10, "bold"))
+        tree.tag_configure("watch", background="#eef3ff")
+        tree.tag_configure("fail", background="#fdebd0")
+        tree.tag_configure("kr", background="#fff8f0")
+        tree.tag_configure("us", background="#f0f6ff")
+        tree.tag_configure("pos", foreground="#c0392b")
+        tree.tag_configure("neg", foreground="#2471a3")
+        tree.bind("<Double-1>", lambda e, t=tree: self._chart(t))
+        tree.bind("<Button-3>", lambda e, t=tree: self._popup(e, t))
+        tree.cols = cols
+        self.rowdata[tree] = {}
+        return tree
+
+    def _sort(self, tree, col, rev):
+        def key(v):
+            s = str(v).replace(",", "").replace("%", "").replace("+", "").split(" ")[0]
+            try:
+                return (0, float(s))
+            except ValueError:
+                return (1, str(v))
+        items = [(tree.set(k, col), k) for k in tree.get_children("")]
+        items.sort(key=lambda x: key(x[0]), reverse=rev)
+        for i, (_, k) in enumerate(items):
+            tree.move(k, "", i)
+        tree.heading(col, command=lambda: self._sort(tree, col, not rev))
+
+    def _fill(self, tree, df, tagfn=None):
+        tree.delete(*tree.get_children())
+        self.rowdata[tree] = {}
+        if df is None or df.empty:
+            return
+        keys = [k for k, _, _ in tree.cols]
+        allvals = []
+        for i, row in enumerate(df.to_dict("records")):
+            vals = [fmt(k, row) for k in keys]
+            tag = tagfn(row) if tagfn else (TAGS.get(row.get("tier")) or ("fail" if row.get("fetch_failed") is True else
+                                                                         "us" if row.get("market") == "US" else "kr"))
+            iid = f"r{i}"
+            tree.insert("", "end", iid=iid, values=vals, tags=(tag,))
+            self.rowdata[tree][iid] = row
+            allvals.append(vals)
+        if not hasattr(self, "_font"):
+            self._font = tkfont.Font(family=FONT[0], size=10, weight="bold")
+        uitable.autosize(tree, tree.cols, allvals, self._font, floor=lambda key, w: w if key in LEFT else 40, cap=620)
+
+    # ------------------------------------------------------------------ 메뉴·차트·찾기
+    def _popup(self, e, tree):
+        iid = tree.identify_row(e.y)
+        if not iid or iid not in self.rowdata.get(tree, {}) or tree in (self.t_trs, self.t_trd):
+            return
+        tree.selection_set(iid)
+        self._mt = tree
+        self.menu.tk_popup(e.x_root, e.y_root)
+
+    def _sel(self, tree):
+        s = tree.selection() if tree else ()
+        return self.rowdata.get(tree, {}).get(s[0]) if s else None
+
+    def _web(self, tree, kind):
+        r = self._sel(tree)
+        if not r:
+            return
+        t = str(r.get("ticker"))
+        if kind == "yahoo":
+            webbrowser.open(f"https://finance.yahoo.com/quote/{t}/analysis")
+        elif r.get("market") == "US":
+            webbrowser.open(f"https://finviz.com/quote.ashx?t={t}")
+        else:
+            webbrowser.open(f"https://finance.naver.com/item/main.naver?code={t[:6]}")
+
+    def _to_hold(self, tree):
+        r = self._sel(tree)
+        if r:
+            self.nb.select(self.hold)
+            self.hold.add({k: r.get(k) for k in ("ticker", "code", "name", "market")})
+
+    def _chart(self, tree):
+        r = self._sel(tree)
+        if r and r.get("ticker"):
+            self.chart_ticker(r["ticker"])
+
+    def chart_ticker(self, ticker):
+        df = self.prices.get(ticker)
+        if df is None:
+            self.log(f"{ticker}: 가격 데이터가 없습니다 (스캔 후 이용).")
+            return
+        r = self._row(ticker) or {"ticker": ticker, "name": ticker}
+        try:
+            import chart
+            mk = r.get("market")
+            info = {"title": f"{r.get('name', ticker)} ({ticker}) — {r.get('tier') or '-'} · RS {fmt('rs', r)} · {r.get('g_short', '-')}",
+                    "legend_note": "   이 프로그램은 돌파·손절선 없이 RS(주가 강도)와 실적 성장으로 판단합니다 · 아래 칸 = 지수 대비 강도(RS선)"}
+            chart.open_window(self, df, info, self.bench.get("US" if mk == "US" else mk))
+        except Exception:  # noqa: BLE001
+            messagebox.showerror("차트 오류", traceback.format_exc())
+
+    def _row(self, ticker):
+        res = self.out["res"] if self.out else None
+        if res is None or res.empty:
+            return None
+        m = res[res["ticker"] == ticker]
+        return enrich(m).to_dict("records")[0] if len(m) else None
+
+    def search_index(self):
+        """보유 종목 추가 창에서 쓰는 종목 목록 (스캔 결과에 있는 종목)."""
+        res = self.out["res"] if self.out else None
+        if res is None or res.empty:
+            return []
+        cols = [c for c in ("ticker", "code", "name", "market", "yname") if c in res.columns]
+        return res[cols].to_dict("records")
+
+    def open_search(self, query):
+        self.var_find.set(query)
+        self.find()
+
+    def find(self):
+        """종목명·코드·티커·초성으로 찾아 '전체 종목' 표에서 그 줄을 고른다. 같은 검색어로 다시 누르면 다음 종목."""
+        q = self.var_find.get().strip()
+        if not q:
+            return
+        rows = [(iid, r) for iid, r in self.rowdata.get(self.t_all, {}).items()]
+        if not rows:
+            self.log("먼저 '▶ 스캔 시작'을 하세요.")
+            return
+        hits = stocksearch.find(q, [r for _, r in rows], limit=40)
+        if not hits:
+            self.log(f"'{q}': 스캔 결과에 없는 종목입니다 (스캔 범위 밖이거나 이름이 다름 — 미장은 티커·영문명).")
+            self.plabel.configure(text=f"'{q}' 없음")
+            return
+        last, n = self._find_state
+        n = (n + 1) % len(hits) if last == q else 0
+        self._find_state = (q, n)
+        r = hits[n]
+        iid = next(i for i, x in rows if x.get("ticker") == r["ticker"])
+        self.nb.select(self.t_all.master)
+        self.t_all.selection_set(iid)
+        self.t_all.focus(iid)
+        self.t_all.see(iid)
+        self.plabel.configure(text=f"'{q}' {n + 1}/{len(hits)}: {r.get('name')}")
+        self.log(f"🔎 [{r.get('market')}] {r.get('name')} ({r.get('code')}) — 판정 {r.get('tier')} · {r.get('why')}"
+                 + (f" · 참고: {r.get('notes')}" if r.get("notes") else ""))
+
+    # ------------------------------------------------------------------ 로그·큐
+    def log(self, msg):
+        self.log_txt.configure(state="normal")
+        self.log_txt.insert("end", f"[{dt.datetime.now():%H:%M:%S}] {msg}\n")
+        self.log_txt.see("end")
+        self.log_txt.configure(state="disabled")
+
+    def _poll(self):
+        try:
+            while True:
+                kind, p = self.q.get_nowait()
+                if kind == "log":
+                    self.log(p)
+                elif kind == "prog":
+                    label, a, b = p
+                    self.pbar["maximum"] = max(b, 1)
+                    self.pbar["value"] = a
+                    self.plabel.configure(text=f"{label} {a}/{b}")
+                elif kind == "done":
+                    self._show(p)
+                elif kind == "call":
+                    p()
+                elif kind == "error":
+                    self._idle("오류")
+                    messagebox.showerror("오류", p)
+        except queue.Empty:
+            pass
+        self.after(100, self._poll)
+
+    def _idle(self, text):
+        self.busy = False
+        self.btn.configure(state="normal")
+        self.plabel.configure(text=text)
+
+    # ------------------------------------------------------------------ 설정·스캔
+    def save_settings(self):
+        c = dict(self.cfg)
+        c.update(kr=self.var_kr.get(), us=self.var_us.get(), kr_n=self.var_kr_n.get(), ndx=self.var_ndx.get(),
+                 mid=self.var_mid.get(), small=self.var_small.get(), use_cache=self.var_cache.get())
+        self.cfg = c
+        ld.save_settings(c)
+        return c
+
+    def _on_close(self):
+        try:
+            self.save_settings()
+        finally:
+            self.destroy()
+
+    def start(self):
+        if not (self.var_kr.get() or self.var_us.get()):
+            messagebox.showwarning("알림", "국장 또는 미장을 하나 이상 선택하세요.")
+            return
+        if self.busy:
+            return
+        self.busy = True
+        self.btn.configure(state="disabled")
+        cfg = self.save_settings()
+        threading.Thread(target=self._worker, args=(dict(cfg),), daemon=True).start()
+
+    def _worker(self, cfg):
+        log = lambda m: self.q.put(("log", m))  # noqa: E731
+        prog = lambda label, a, b: self.q.put(("prog", (label, a, b)))  # noqa: E731
+        try:
+            out = ld.scan_all(cfg, log=log, progress=prog)
+            datacache.finish_log(log)
+            self.q.put(("done", out))
+        except Exception:  # noqa: BLE001
+            self.q.put(("error", traceback.format_exc()))
+
+    def _refresh_tables(self):
+        out = self.out
+        self.prices, self.bench = out["prices"], out.get("bench") or {}
+        df = enrich(out["res"])
+        cand = df[df["tier"].isin([ld.CORE, ld.RISK, ld.WATCH])] if df is not None and not df.empty else df
+        self._fill(self.t_cand, cand)
+        self._fill(self.t_all, df)
+        self._find_state = ("", 0)
+        return self.hold.show(out)
+
+    def _show(self, out):
+        self.out = out
+        hdf = self._refresh_tables()
+        res = out["res"]
+        hw = out.get("warnings") or []
+
+        def part(tier):
+            s = res[res["tier"] == tier] if not res.empty else res
+            return s, int((s["market"] != "US").sum()) if len(s) else 0, int((s["market"] == "US").sum()) if len(s) else 0
+        core, ck, cu = part(ld.CORE)
+        risk, rk, ru = part(ld.RISK)
+        watch, _, _ = part(ld.WATCH)
+        self.log(f"결과 — {ld.CORE} {len(core)} (국장 {ck} · 미장 {cu}) | {ld.RISK} {len(risk)} | {ld.WATCH} {len(watch)}")
+        self._idle(f"완료: ⭐ 후보 {len(core)} · ⚠ {len(risk)} · 👀 {len(watch)}" + (f" · ⚠ 데이터 경고 {len(hw)}" if hw else ""))
+        self.nb.select(0)
+        msg = (health.text(hw) + "\n\n") if hw else ""
+        if hdf is not None and not hdf.empty:
+            msg += holdings.summary(hdf) + "\n"
+            alert = hdf[hdf["status"].isin([holdings.SELL, holdings.WATCH])].head(8).to_dict("records")
+            msg += "".join(f"  {r['status']} {r['name']}: {str(r['alerts'])[:150]}\n" for r in alert) + "\n"
+        ml = ld.market_line(out.get("markets"))
+        if ml:
+            msg += f"시장 국면(참고) — {ml}\n\n"
+        msg += f"{ld.CORE} {len(core)}종목 (국장 {ck} · 미장 {cu})   {ld.RISK} {len(risk)}종목   {ld.WATCH} {len(watch)}종목"
+        for label, sub in (("국장", core[core["market"] != "US"] if len(core) else core),
+                           ("미장", core[core["market"] == "US"] if len(core) else core)):
+            if len(sub):
+                msg += f"\n\n⭐ {label}\n" + "\n".join(
+                    f"  {r['name']} ({r.get('code', r['ticker'])})  RS {r['rs']:.0f} · {r.get('g_short', '-')}"
+                    + (f" · {r['notes']}" if r.get("notes") else "") for r in sub.head(12).to_dict("records"))
+        if len(risk):
+            msg += "\n\n⚠ 위험 확인: " + ", ".join(f"{r['name']}({str(r['lk_block'])[:28]})" for r in risk.head(6).to_dict("records"))
+        nf = int(res["fetch_failed"].sum()) if not res.empty and "fetch_failed" in res else 0
+        if nf:
+            msg += f"\n\n⚠ 실적·전망치를 받지 못한 종목 {nf}개는 판정에서 빠졌습니다. 몇 분 뒤 다시 스캔하면 이어서 받습니다."
+        msg += ("\n\n※ 후보는 '사라'가 아니라 조건을 통과한 목록입니다. 검증한 방식은 10~20종목으로 나눠 사는 것이고,"
+                f"\n   승률은 절반 안팎입니다(소수의 큰 상승이 수익을 만듭니다). 파는 기준은 RS {ld.EXIT_RS} 미만 — 💼 보유 종목 탭.")
+        messagebox.showinfo("스캔 결과", msg)
+
+    # ------------------------------------------------------------------ 스캔에 없는 종목 조회 (보유 종목용)
+    def lookup(self, stock, done=None):
+        if self.out is None:
+            messagebox.showinfo("알림", "먼저 '▶ 스캔 시작'을 한 번 하세요.\n\nRS 는 다른 종목과 비교해 정하므로 비교할 스캔 결과가 있어야 합니다.")
+            return False
+        if self.busy:
+            messagebox.showinfo("알림", "스캔(또는 다른 종목 조회)이 진행 중입니다. 끝난 뒤 다시 눌러 주세요.")
+            return False
+        self.busy = True
+        self.btn.configure(state="disabled")
+        out = self.out
+        label = stock.get("name") or stock["ticker"]
+        self.plabel.configure(text=f"{label} 조회 중…")
+        self.log(f"🔎 {label} ({stock['ticker']}) — 이 종목만 조회합니다.")
+
+        def work():
+            log = lambda m: self.q.put(("log", m))  # noqa: E731
+            try:
+                patch, msg = ld.lookup(stock, out, log=log)
+            except Exception:  # noqa: BLE001
+                patch, msg = None, "조회 중 오류가 났습니다.\n" + traceback.format_exc()
+            self.q.put(("call", lambda: self._lookup_done(out, patch, msg, done)))
+        threading.Thread(target=work, daemon=True).start()
+        return True
+
+    def _lookup_done(self, out, patch, msg, done):
+        if patch and out is self.out:
+            self.out.update(patch)
+            self._refresh_tables()
+        self._idle(msg.split(" — ")[0] if patch else "조회 실패")
+        self.log(msg)
+        if done:
+            done(patch is not None, msg)
+
+    # ------------------------------------------------------------------ 추적
+    def refresh_tracking(self):
+        picks = ld.load_picks()
+        if picks.empty:
+            messagebox.showinfo("알림", "아직 기록된 후보가 없습니다. 스캔하면 자동으로 기록됩니다.")
+            return
+        if self.busy:
+            return
+        self.busy = True
+        self.btn.configure(state="disabled")
+        self.plabel.configure(text="추적 계산 중…")
+
+        def work():
+            log = lambda m: self.q.put(("log", m))  # noqa: E731
+            try:
+                import earnscan
+                import screener
+                prices = dict(self.prices)
+                need = [t for t in picks["ticker"].unique() if t not in prices]
+                if need:
+                    prices.update(screener.download_prices(need, period=em.PRICE_PERIOD, log=log))
+                bench = self.bench or earnscan.load_bench(log)
+                summ, det = em.tracking(picks, prices, bench)
+                self.q.put(("call", lambda: self._show_tracking(summ, det)))
+            except Exception:  # noqa: BLE001
+                self.q.put(("error", traceback.format_exc()))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _show_tracking(self, summ, det):
+        self.trk = (summ, det)
+        sign = lambda r: "pos" if (r.get("평균초과수익") if "평균초과수익" in r else r.get("초과수익") or 0) and (  # noqa: E731
+            (r.get("평균초과수익") if "평균초과수익" in r else r.get("초과수익")) > 0) else "neg"
+        self._fill(self.t_trs, summ, tagfn=sign)
+        self._fill(self.t_trd, det, tagfn=sign)
+        self._idle(f"추적: 선정 {len(det)}건")
+
+    # ------------------------------------------------------------------ 저장·도움말
+    def save_csv(self):
+        if self.out is None:
+            messagebox.showinfo("알림", "먼저 스캔하세요.")
+            return
+        d = filedialog.askdirectory(title="CSV 저장 폴더 선택")
+        if not d:
+            return
+        stamp = dt.datetime.now().strftime("%Y%m%d_%H%M")
+        df = enrich(self.out["res"])
+        drop = [c for c in df.columns if df[c].map(lambda v: isinstance(v, (list, dict))).any()]
+        df = df.drop(columns=drop)
+        df[df["tier"].isin([ld.CORE, ld.RISK, ld.WATCH])].to_csv(os.path.join(d, f"주도주_후보_{stamp}.csv"), index=False,
+                                                                    encoding="utf-8-sig")
+        df.to_csv(os.path.join(d, f"주도주_전체_{stamp}.csv"), index=False, encoding="utf-8-sig")
+        self.hold.save_csv(d, stamp)
+        for name, t in (("추적요약", self.trk[0]), ("추적상세", self.trk[1])):
+            if t is not None and not t.empty:
+                t.to_csv(os.path.join(d, f"주도주_{name}_{stamp}.csv"), index=False, encoding="utf-8-sig")
+        self.log(f"CSV 저장: {d}")
+
+    def help(self):
+        win = tk.Toplevel(self)
+        win.title("도움말 — 주도주 스크리너")
+        t = tk.Text(win, width=124, height=46, wrap="word")
+        t.insert("1.0", HELP)
+        t.configure(state="disabled")
+        t.pack(fill="both", expand=True, padx=8, pady=8)
+
+
+HELP = f"""[이 프로그램] 주가가 강하면서(RS) 실적이 실제로 크게 늘고 있는 종목을 고릅니다.
+ CAN SLIM 스크리너·실적 스크리너와 따로 돌아가는 세 번째 프로그램이고, 과거 데이터로 확인한 규칙만 판정에 씁니다.
+
+[⭐ 주도주 후보 — 두 조건을 모두 충족]
+ ① RS 기준   미장: RS {ld.US_RS_MIN} 이상 / 국장: RS {ld.KR_RS_MIN} 이상 {ld.KR_RS_MAX} 미만
+              RS = 같은 시장 종목 중 최근 12개월(최근 3개월 2배 가중) 수익률 백분위 (1~99)
+              국장은 RS {ld.KR_RS_MAX} 이상 최상위가 오히려 부진했습니다(과열 뒤 꺼지는 경우) → 👀 관찰로 뺍니다.
+ ② 실적 성장 최근 분기 EPS 가 전년 같은 분기보다 +{ld.GROWTH_MIN:.0%} 이상 늘었거나 흑자 전환
+              분기 자료가 없으면 직전 회계연도 EPS 로 판단합니다. 국장은 직전 회계연도만 충족해도 인정합니다
+              (국장은 연간 기준으로 과거 검증했기 때문). 단 최근 분기가 감익·적자이면 후보가 아니라 👀 관찰로 둡니다.
+ ⚠ 후보 · 위험 확인 : 두 조건은 맞지만 실적 발표 7일 이내 · 희석(미장 주식 수 +10%↑ / 국장 유상증자 공시) ·
+                      순이익 흑자인데 영업현금흐름 적자 · 거래대금 부족 중 하나에 해당
+ 👀 관찰             : RS 가 기준에 5 이내로 모자람 · 국장 RS {ld.KR_RS_MAX}↑ · RS 는 맞는데 실적 자료 없음 ·
+                      국장에서 직전 연도는 성장했지만 최근 분기는 감익
+
+[판정에 쓰지 않고 표시만 하는 것]
+ · 시장 국면 — 검증에서 시장 약세 달에 현금으로 있으면 수익이 낮아졌습니다 (미장 연 +36% → +27%, 국장 +13% → +3%).
+ · 애널리스트 전망치 상향/하향 — 과거 자료가 없어 검증하지 못했습니다. 기록을 쌓아 나중에 확인합니다.
+ · 차트(추세·고점 대비·10일 수익률) — 돌파를 기다리는 것은 수익을 높이지 못했습니다.
+
+[사는 방식 — 검증한 그대로]
+ · 후보 가운데 10~20종목으로 나눠 삽니다. 한두 종목에 몰아 사면 이 방식은 성립하지 않습니다.
+   (규칙에 맞는 종목도 3개월 뒤 플러스인 비율은 57%였고, 수익은 소수의 큰 상승에서 나왔습니다.)
+ · 돌파를 기다리지 않습니다. 다만 실적 발표 7일 이내 종목은 발표를 보고 삽니다(⚠ 위험 확인).
+
+[💼 파는 기준 — 보유 종목 탭]
+ 🔴 매도 검토 : RS 가 {ld.EXIT_RS} 아래로 내려감 (검증: 이 기준으로 팔 때 거래당 평균 미장 +34.0% · 국장 +25.4%, 100~135일 보유) · 직접 정한 손절가 이탈
+ 🟡 주의      : 실적 성장 조건 이탈 · 매수가 대비 -{ld.LOSS_WARN:.0%} · 전망치 하향 · 희석/현금흐름 등 위험 점검 사유 · 실적 발표 임박
+ · +20% 올랐다고 팔지 않습니다. 검증(미장)에서 3개월 그냥 보유는 거래당 +7.7%였고, +20% 익절만 넣으면 +4.7%, -7% 손절까지 넣으면 +2.1%로 낮아졌습니다.
+ · 손절가는 선택입니다. 큰 손실이 걱정되면 직접 넣으세요(넣으면 이탈 시 🔴).
+
+[🔍 전체 종목 탭] 모든 종목의 RS 기준·실적 성장 충족 여부와 후보가 아닌 이유를 보여 줍니다. Ctrl+F 로 종목을 찾으면 이 표에서 그 줄로 갑니다
+ (종목명·코드·티커·초성, 같은 검색어로 다시 Enter = 다음 종목).
+
+[📈 추적] 스캔할 때마다 후보를 기록하고, 선정일 가격 대비 수익률을 같은 기간 지수와 비교합니다.
+ 이 프로그램의 규칙이 실제로 통하는지는 이 기록이 쌓여야 알 수 있습니다. ⏰ 자동 스캔을 켜 두면 매일 기록됩니다.
+
+[한계 — 꼭 읽어 주세요]
+ · 검증은 2023~2026년 한 구간이고 미장은 강세장이었습니다. 📊 검증 근거 탭의 연 수익률은 기대 수익이 아닙니다.
+ · 지금 상장된 종목만 써서 실제보다 좋게 나왔습니다. 낙폭도 큽니다(미장 -37%, 국장 -48%). 2026년 미장은 +1%로 시장 평균보다 못했습니다.
+ · 국장 실적은 연간 기준 2년 반치로만 검증했습니다.
+ · RS 는 스캔한 종목들 안에서의 순위라, 종목 범위를 바꾸면 달라집니다. 검증한 범위는 국장 시총 상위 300 · 미장 S&P500 급입니다.
+
+※ 투자 참고용이며 투자 권유가 아닙니다."""
+
+
+def selftest():
+    """빌드된 exe 가 실제 Windows 에서 뜨고, 가짜 데이터로 표·보유 종목·찾기가 동작하는지 확인."""
+    import numpy as np
+    try:
+        os.environ.setdefault("APPDATA", os.getcwd())
+        a = App()
+
+        def fill():
+            idx = pd.bdate_range(end="2026-12-09", periods=300)
+            uni = [{"ticker": f"T{k:02d}", "code": f"T{k:02d}", "name": f"테스트{k:02d}", "market": "US"} for k in range(40)]
+            px = {}
+            for k, u in enumerate(uni):
+                c = np.linspace(50, 60 + 3 * k, 300)
+                px[u["ticker"]] = pd.DataFrame({"Open": c, "High": c * 1.01, "Low": c * 0.99, "Close": c, "Volume": 1e7}, index=idx)
+            fetch = lambda items, progress=None: {u["ticker"]: {  # noqa: E731
+                "ticker": u["ticker"], "fy1_eps": 5.5, "fy1_eps_30d": 5.0, "fy2_eps": 6.6, "fy2_eps_30d": 6.0, "fy1_analysts": 10,
+                "fy2_analysts": 10, "q_growth": 0.5 if int(u["ticker"][1:]) % 2 == 0 else 0.05, "sector": "Tech"} for u in items}
+            res, prices = ld.run(uni, bench={}, prices=px, fetch_fn=fetch, annual_fn=lambda t: [1.0, 1.2], log=lambda m: None,
+                                 today=dt.date(2026, 12, 10))
+            a.out = {"res": res, "prices": prices, "bench": {}, "universe": uni, "warnings": [], "markets": {}}
+            items = [{"ticker": "T38", "code": "T38", "name": "테스트38", "market": "US", "buy_price": 100.0, "buy_date": "2026-11-02"},
+                     {"ticker": "T00", "code": "T00", "name": "테스트00", "market": "US", "buy_price": 50.0, "buy_date": "2026-11-02"}]
+            a.hold.load_items = lambda: items                          # 저장 파일은 건드리지 않는다
+            hdf = a._refresh_tables()
+            n_core = int((res["tier"] == ld.CORE).sum())
+            assert n_core > 0 and len(a.t_all.get_children()) == 40 and len(a.t_cand.get_children()) >= n_core
+            assert list(hdf["status"]) == [holdings.SELL, holdings.HOLD] and "RS" in hdf.loc[0, "alerts"], hdf
+            a.var_find.set("ㅌㅅㅌ38")
+            a.find()
+            assert a.rowdata[a.t_all][a.t_all.selection()[0]]["ticker"] == "T38"
+            a.chart_ticker("T38")
+            for i in range(5):
+                a.nb.select(i)
+        errs = []
+
+        def safe():
+            try:
+                fill()
+            except Exception:  # noqa: BLE001
+                errs.append(traceback.format_exc())
+        a.after(400, safe)
+        a.after(2500, a.destroy)
+        a.mainloop()
+        if errs:
+            raise RuntimeError(errs[0])
+        with open("selftest_ld.log", "w", encoding="utf-8") as f:
+            f.write("OK\n")
+        os._exit(0)
+    except Exception:  # noqa: BLE001
+        with open("selftest_ld.log", "w", encoding="utf-8") as f:
+            f.write(traceback.format_exc())
+        os._exit(1)
+
+
+def main():
+    if "--auto" in sys.argv or "--auto-selftest" in sys.argv:      # 매일 자동 스캔 (창 없이)
+        os._exit(autoscan.main(APP_KEY, selftest="--auto-selftest" in sys.argv))
+    if "--selftest" in sys.argv:
+        selftest()
+    App().mainloop()
+
+
+if __name__ == "__main__":
+    main()

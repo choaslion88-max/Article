@@ -110,4 +110,5 @@ def test_wintask_xml_roundtrip_and_command(monkeypatch):
     cmd, args, wd = wintask.command_for()
     assert cmd.endswith("CANSLIM_Screener.exe") and args == "--auto"
     assert wintask.task_name("earnings") == "\\StockScreener\\Earnings_AutoScan"
-    assert set(autoscan.RUNNERS) == {"canslim", "earnings"} == set(autoscan.APPS) == set(autoscan.DEFAULT_TIME)
+    assert wintask.task_name("leaders") == "\\StockScreener\\Leaders_AutoScan"
+    assert set(autoscan.RUNNERS) == {"canslim", "earnings", "leaders"} == set(autoscan.APPS) == set(autoscan.DEFAULT_TIME)

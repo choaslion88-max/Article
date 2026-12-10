@@ -1,0 +1,533 @@
+"""주도주 스크리너 엔진 — '강한 주가(RS) × 실제 실적 성장' (국장 · 미장).
+
+규칙 (검증: leader_bt.py · 문서: LEADERS.md)
+  고르기   미장 RS 90↑ / 국장 RS 80~94  그리고  분기 EPS 전년 대비 +25%↑ 또는 흑자 전환
+  사는 때  돌파를 기다리지 않는다. 실적 발표 7일 이내만 '발표 뒤 매수'
+  파는 때  RS 가 70 아래로 내려가면 매도 검토. 고정 익절(+20%)·좁은 손절(-7%)은 쓰지 않는다
+
+왜 이렇게 했나 — 4년치 가격(국장 전 종목 + 미장 S&P 1500)과 미국 공시 실적 3만 건으로 확인한 것
+  · RS 만 높고 실적 성장이 없는 종목은 부진했고, 둘이 같이 있을 때만 차이가 났다 (두 시장 공통)
+  · 국장은 RS 최상위(95~99)가 오히려 나빴다 → 80~94
+  · 돌파 대기·-7% 손절·+20% 익절로 끊으면 수익 대부분이 사라졌다
+  · 시장 약세 달에 현금으로 있으면 수익이 낮아졌다 → 시장 국면은 표시만 한다
+  · 애널리스트 전망치 상향은 과거 검증을 할 수 없었다 → 표시만 하고 기록을 쌓는다
+
+데이터는 실적 모멘텀 엔진(earnmom)의 조회·저장을 그대로 쓴다 (같은 날 실적 스크리너를 돌렸으면 다시 받지 않는다).
+"""
+from __future__ import annotations
+
+import datetime as dt
+import json
+import os
+
+import numpy as np
+import pandas as pd
+
+import datacache
+import earnmom as em
+import holdings
+import quality
+
+US_RS_MIN = 90                # 미장: RS 90 이상
+KR_RS_MIN, KR_RS_MAX = 80, 95  # 국장: RS 80 이상 95 미만 (최상위는 과열 뒤 꺼지는 경우가 많았다)
+NEAR = 5                      # 기준에 RS 5 이내로 모자라면 '관찰'
+GROWTH_MIN = 0.25             # 분기(또는 연간) EPS 전년 대비 +25% 이상
+EXIT_RS = 70                  # 보유 종목: RS 가 이 아래로 내려가면 매도 검토 (검증한 매도 기준)
+LOSS_WARN = 0.20              # 보유 종목: 매수가 대비 -20% → 주의 (검증에서 손절은 수익을 깎았으므로 '주의'로만)
+EST_DOWN = -0.03              # 올해·내년 전망이 30일 새 3% 넘게 하향 → 표시
+HOT_10D = 0.20                # 최근 10거래일 +20% 넘게 급등 → 표시만
+CORE, RISK, WATCH, NONE = "⭐ 주도주 후보", "⚠ 후보 · 위험 확인", "👀 관찰", "-"
+ORDER = {CORE: 0, RISK: 1, WATCH: 2, NONE: 3}
+SETTINGS = {"kr": True, "us": True, "kr_n": "300", "ndx": True, "mid": False, "small": False, "use_cache": True}
+EVIDENCE = """[검증 요약] 매달 조건에 맞는 종목을 같은 금액씩 사서 한 달 뒤 다시 고른 포트폴리오 (비용 반영, 그 시점에 상위였던 종목만 대상)
+            다시 돌려 보기:  python leader_bt.py   ·   자세한 표: LEADERS.md
+
+ 미장 (2023-01 ~ 2026-11 · 그 시점 거래대금 상위 500)        연 수익률   최대 낙폭   2023  2024  2025  2026
+   대상 전체                                                 +15%       -14%       +6%  +21%  +12%   +9%
+   RS 90↑ 만                                                 +24%       -32%      +13%  +59%  +29%   -4%
+   실적 성장만 (EPS +25%↑·흑자 전환)                          +17%       -15%       +5%  +31%  +17%   +6%
+   RS 90↑ + 실적 성장  ← 이 프로그램의 규칙                    +36%       -37%      +29%  +71%  +51%   +1%
+   RS 90↑ 인데 실적 성장 없음                                  +10%       -30%       +3%  +43%   +2%   -8%
+
+ 국장 (2024-04 ~ 2026-11 · 그 시점 추정 시가총액 상위 300)    연 수익률   최대 낙폭   2024  2025  2026
+   대상 전체                                                 +12%       -31%       -6%  +81%  -20%
+   RS 80~94 만                                               +14%       -53%       +4% +123%  -40%
+   실적 성장만 (직전 연도 EPS +25%↑·흑자 전환)                 +19%       -34%       +4%  +86%  -19%
+   RS 80~94 + 실적 성장  ← 이 프로그램의 규칙                  +42%       -48%      +24% +153%  -21%
+   RS 80↑ 인데 실적 성장 없음                                   +0%       -57%      -16% +134%  -48%
+
+[파는 규칙] 같은 종목을 매달 말 다음날 시가에 샀을 때, 파는 규칙만 다르게 (거래당 평균)
+                                        미장 RS 90↑                  국장 RS 80~94
+   그냥 3개월 보유                    승률 54% · 평균  +7.7%        승률 48% · 평균  +7.0%
+   손절 -7% / 익절 +20% (CAN SLIM)    승률 36% · 평균  +2.1%        승률 30% · 평균  +0.9%   (평균 18일 / 9일 만에 끝남)
+   익절 +20% 만                       승률 62% · 평균  +4.7%        승률 63% · 평균  +3.6%   (오르는 종목을 일찍 팖)
+   RS 70 미만이면 매도 (최대 12개월)   승률 52% · 평균 +34.0%        승률 40% · 평균 +25.4%   (평균 135일 / 100일 보유)  ← 이 프로그램의 매도 기준
+
+[꼭 알아야 할 것]
+ · 승률이 높은 방식이 아닙니다. 프로그램의 규칙에 맞는 종목도 3개월 뒤 플러스인 비율은 57%였고, 수익은 소수의 큰 상승에서 나왔습니다.
+   3개월 보유 거래에서 상위 10% 를 빼면 평균이 마이너스였습니다(미장 -0.5%, 국장 -3.3%) → 10~20종목으로 나눠 사고, 오르는 종목을 오래 들고 가야 성립합니다.
+ · 2026년에는 미장 규칙이 +1%로 대상 전체(+9%)보다 못했습니다. 특히 가을에 강했던 종목이 크게 빠졌습니다. 해마다 통하는 방식이 아닙니다.
+ · 4년 한 구간이고 미장은 강세장이었습니다. 연 36%·42% 같은 숫자는 기대 수익이 아닙니다.
+ · 지금 상장돼 있는 종목만 썼습니다(상장폐지·지수 편출 종목 제외) → 실제보다 좋게 나왔습니다.
+ · 국장 실적은 직전 회계연도 기준 2년 반치로만 검증했습니다. 프로그램은 더 최신인 분기 EPS 를 먼저 봅니다(분기 기준은 미장에서만 검증).
+ · 낙폭이 큽니다 (미장 -37%, 국장 -48%).
+ · 시장 약세 달에 현금으로 있으면 미장은 연 +36% → +27%, 국장(RS 80~94)은 +13% → +3%로 낮아졌습니다. 다만 2026년 미장은 +1% → +15%로 나았습니다.
+ · 애널리스트 전망치 상향은 과거 자료가 없어 검증하지 못했습니다. 확인 가능한 최근 60일은 오히려 상향 종목이 부진했습니다.
+"""
+
+
+def _m(x):
+    return x is None or (isinstance(x, float) and np.isnan(x))
+
+
+def _f(x):
+    try:
+        v = float(x)
+        return None if np.isnan(v) else v
+    except (TypeError, ValueError):
+        return None
+
+
+def _s(x):
+    return x if isinstance(x, str) and x else None
+
+
+def is_us(r) -> bool:
+    return r.get("market") == "US"
+
+
+# ======================================================================
+# 1) 조건 판정
+# ======================================================================
+def rs_zone(r: dict):
+    """RS 가 기준 구간인지 → (상태, 설명). 상태: in(충족) · near(조금 부족) · hot(국장 95↑) · out · na"""
+    rs = _f(r.get("rs"))
+    if rs is None:
+        return "na", "RS 없음(가격 자료 부족)"
+    if is_us(r):
+        if rs >= US_RS_MIN:
+            return "in", f"RS {rs:.0f}"
+        if rs >= US_RS_MIN - NEAR:
+            return "near", f"RS {rs:.0f} (기준 {US_RS_MIN}↑에 조금 부족)"
+        return "out", f"RS {rs:.0f} (기준 {US_RS_MIN}↑)"
+    if rs >= KR_RS_MAX:
+        return "hot", f"RS {rs:.0f} — 국장은 RS {KR_RS_MAX}↑ 최상위가 오히려 부진했음(과열 주의)"
+    if rs >= KR_RS_MIN:
+        return "in", f"RS {rs:.0f}"
+    if rs >= KR_RS_MIN - NEAR:
+        return "near", f"RS {rs:.0f} (기준 {KR_RS_MIN}~{KR_RS_MAX - 1}에 조금 부족)"
+    return "out", f"RS {rs:.0f} (기준 {KR_RS_MIN}~{KR_RS_MAX - 1})"
+
+
+def annual_growth(a_eps) -> tuple:
+    """연간 EPS(오래된 해 → 최근 해) → (직전 회계연도 증가율 또는 None, 라벨 또는 None)."""
+    if a_eps is None:
+        return None, None
+    v = [x for x in (_f(y) for y in list(a_eps)) if x is not None]
+    if len(v) < 2:
+        return None, None
+    cur, prev = v[-1], v[-2]
+    if prev > 0:
+        return cur / prev - 1, ("적자전환" if cur <= 0 else None)
+    return None, ("흑자전환" if cur > 0 else "적자지속")
+
+
+def _pct(g):
+    return f"{g * 100:+.0f}%"
+
+
+def growth(r: dict) -> dict:
+    """실적 성장 판정. 분기 EPS 전년 동기 대비(+25%↑ 또는 흑자 전환)가 기준이고, 분기 자료가 없으면 직전 회계연도.
+    국장은 연간 기준으로 과거 검증했으므로 연간만 충족해도 인정한다 — 단 최근 분기가 감익·적자이면 인정하지 않는다
+    (실데이터에서 셀트리온 분기 -76%·연간 +144% 같은 종목이 후보로 올라와, 꺾이는 종목은 '관찰'로 내렸다)."""
+    q, qn = _f(r.get("q_growth")), _s(r.get("q_eps_note"))
+    a, an = _f(r.get("a_yoy")), _s(r.get("a_yoy_note"))
+    q_known, a_known = q is not None or qn is not None, a is not None or an is not None
+    q_ok = (q is not None and q >= GROWTH_MIN and qn != "적자전환") or qn == "흑자전환"
+    a_ok = (a is not None and a >= GROWTH_MIN and an != "적자전환") or an == "흑자전환"
+    q_txt = "-" if not q_known else (qn if q is None else _pct(q) + (f"({qn})" if qn else ""))
+    a_txt = "-" if not a_known else (an if a is None else _pct(a) + (f"({an})" if an else ""))
+    q_drop = bool((q is not None and q < 0) or qn in ("적자전환", "적자지속"))     # 최근 분기가 감익·적자
+    mixed = False
+    if is_us(r):
+        ok = q_ok if q_known else (a_ok if a_known else None)
+        basis = "분기" if q_known else ("연간" if a_known else "")
+    else:
+        ok = (q_ok or a_ok) if (q_known or a_known) else None
+        basis = "분기·연간" if (q_ok and a_ok) else "분기" if q_ok else "연간" if a_ok else ""
+        if ok and not q_ok and q_drop:                 # 직전 연도는 성장했지만 최근 분기는 꺾임 → 후보가 아니라 관찰
+            ok, mixed = False, True
+    if ok is None:
+        txt = "실적 자료 없음"
+    elif ok:
+        txt = f"실적 성장({basis} 기준) — 분기 EPS {q_txt} · 직전 연도 {a_txt}"
+    elif mixed:
+        txt = f"직전 연도는 성장({a_txt})했지만 최근 분기 EPS {q_txt} — 실적이 꺾이는 중일 수 있음"
+    else:
+        txt = f"실적 성장 미충족 — 분기 EPS {q_txt} · 직전 연도 {a_txt} (기준 +{GROWTH_MIN:.0%}↑·흑자 전환)"
+    short = f"분기 EPS {q_txt}" if q_known else (f"직전 연도 EPS {a_txt} (분기 자료 없음)" if a_known else "실적 자료 없음")
+    return {"g_ok": ok, "g_txt": txt, "g_basis": basis, "q_ok": bool(q_ok), "a_ok": bool(a_ok), "q_txt": q_txt, "a_txt": a_txt,
+            "q_drop": q_drop, "g_mixed": mixed, "g_short": short}
+
+
+def stock_block(r: dict) -> str:
+    """위험 점검의 매수 보류 사유 중 종목 자체의 것 (시장 국면은 뺀다 — 검증에서 시장 약세 때 쉬면 수익이 낮아졌다)."""
+    v = r.get("risk_block")
+    if not isinstance(v, str) or not v:
+        return ""
+    return "; ".join(p for p in v.split("; ") if not p.startswith("시장 "))
+
+
+def est_text(r: dict) -> str:
+    a, b = _f(r.get("fy1_rev30")), _f(r.get("fy2_rev30"))
+    if a is None and b is None:
+        return "-"
+    t = f"올해 {'-' if a is None else f'{a * 100:+.1f}%'} · 내년 {'-' if b is None else f'{b * 100:+.1f}%'}"
+    if a is not None and b is not None:
+        if a <= EST_DOWN and b <= EST_DOWN:
+            return "▼ 하향 중 (" + t + ")"
+        if a > 0 and b > 0:
+            return "▲ 상향 (" + t + ")"
+    return t
+
+
+def judge(r: dict) -> dict:
+    """한 종목의 판정. 반환 dict 를 행에 update 한다."""
+    z, ztxt = rs_zone(r)
+    g = growth(r)
+    blk = stock_block(r)
+    out = {**g, "rs_state": z, "est_txt": est_text(r), "lk_block": blk}
+    notes = []
+    r10 = _f(r.get("ret_10d"))
+    if r10 is not None and r10 >= HOT_10D:
+        notes.append(f"최근 10거래일 {r10:+.0%} 급등")
+    if out["est_txt"].startswith("▼"):
+        notes.append("애널리스트 전망치 하향 중")
+    if r.get("fetch_failed") is True:
+        tier, why = NONE, "실적·전망치를 받지 못함 — 잠시 뒤 다시 스캔"
+    elif z == "in" and g["g_ok"]:
+        tier = RISK if blk else CORE
+        why = f"{ztxt} + {g['g_txt']}" + (f" / ⛔ {blk}" if blk else "")
+    elif z == "in" and g["g_ok"] is None:
+        tier, why = WATCH, f"{ztxt} · 실적 자료 없음 — 직접 확인"
+    elif z in ("near", "hot") and g["g_ok"]:
+        tier, why = WATCH, f"{ztxt} · {g['g_txt']}"
+    elif z == "in" and g["g_mixed"]:
+        tier, why = WATCH, f"{ztxt} · {g['g_txt']}"
+    elif z == "in":
+        tier, why = NONE, f"{ztxt} 이지만 {g['g_txt']}"
+    else:
+        tier, why = NONE, ztxt + ("" if g["g_ok"] is None else " · " + ("실적 성장 충족" if g["g_ok"] else "실적 성장 미충족"))
+    out.update(tier=tier, tier_ord=ORDER[tier], why=why, notes=" · ".join(notes))
+    return out
+
+
+# ======================================================================
+# 2) 스캔
+# ======================================================================
+def _annual_eps(ticker: str):
+    """직전 두 회계연도 EPS (Yahoo 연간 재무 — 실적 모멘텀 엔진이 받아 둔 것을 재사용)."""
+    import ydata
+    try:
+        a = ydata.statements(ticker)["a"]
+    except Exception:  # noqa: BLE001
+        return None
+    if a is None or getattr(a, "empty", True):
+        return None
+    for k in ("Diluted EPS", "Basic EPS", "Net Income Common Stockholders", "Net Income"):
+        if k in a.index:
+            s = pd.to_numeric(a.loc[k], errors="coerce").dropna().sort_index()
+            if len(s) >= 2:
+                return list(s.values)
+    return None
+
+
+def _ret10(df):
+    if df is None or len(df) < 12:
+        return None
+    c = df["Close"].astype(float)
+    return float(c.iloc[-1] / c.iloc[-11] - 1)
+
+
+def sort_result(df: pd.DataFrame) -> pd.DataFrame:
+    if df is None or df.empty:
+        return df
+    if "rs" not in df:                                   # 가격을 못 받은 종목만 있을 때
+        df = df.assign(rs=np.nan)
+    df = df.assign(_us=df["market"] == "US")
+    return (df.sort_values(["tier_ord", "_us", "rs"], ascending=[True, True, False], na_position="last")
+              .drop(columns="_us").reset_index(drop=True))
+
+
+def run(universe: list[dict], *, bench: dict | None = None, log=print, progress=None, prices=None, fetch_fn=None,
+        stage2_fn=None, annual_fn=None, today=None, peers: pd.DataFrame | None = None):
+    """반환 (결과 DataFrame, prices). peers = 이미 스캔한 결과(한 종목만 더 조회할 때 RS 를 그 종목들과 견주어 매긴다)."""
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+    afn = annual_fn or _annual_eps
+    with datacache.session():
+        # 조회·RS·위험 점검용 값은 실적 모멘텀 엔진을 그대로 쓴다. 국장 후보 2단계는 여기서 따로(대상이 다르므로) 한다.
+        base, prices = em.run_scan(universe, log=log, progress=progress, prices=prices, fetch_fn=fetch_fn, bench=bench,
+                                   stage2_fn=lambda r, today=None: {}, today=today, peers=peers)
+        rows = base.to_dict("records") if not base.empty else []
+        for r in rows:
+            g, note = annual_growth(afn(r["ticker"]))
+            r["a_yoy"], r["a_yoy_note"] = g, note
+            r["ret_10d"] = _ret10(prices.get(r["ticker"]))
+        # 국장 후보(RS 구간 + 실적 성장)만 희석 공시·수급을 더 받는다
+        todo = [r for r in rows if not is_us(r) and rs_zone(r)[0] in ("in", "near", "hot") and growth(r)["g_ok"]]
+        if todo:
+            fn = stage2_fn or quality.stage2_kr
+            log(f"위험 점검: 국장 후보 {len(todo)}종목의 희석 공시·수급 조회 중...")
+            with ThreadPoolExecutor(max_workers=4) as ex:
+                futs = {ex.submit(fn, r, today): r for r in todo}
+                for i, f in enumerate(as_completed(futs), 1):
+                    try:
+                        futs[f].update(f.result() or {})
+                    except Exception:  # noqa: BLE001
+                        pass
+                    if progress:
+                        progress("공시·수급", i, len(futs))
+    for r in rows:
+        r.update(quality.assess(r, price_df=prices.get(r["ticker"]), market=None, today=today))   # 시장 국면은 판정에 안 쓴다
+        r.update(judge(r))
+    df = sort_result(pd.DataFrame(rows))
+    if not df.empty:
+        c = df["tier"].value_counts()
+        log(f"주도주 판정: {CORE} {int(c.get(CORE, 0))} · {RISK} {int(c.get(RISK, 0))} · {WATCH} {int(c.get(WATCH, 0))} (전체 {len(df)}종목)")
+    return df, prices
+
+
+def market_states(bench: dict | None) -> dict:
+    import screener
+    out = {}
+    for mk in ("KOSPI", "KOSDAQ", "US"):
+        b = (bench or {}).get(mk)
+        if b is not None:
+            try:
+                out[mk] = screener.market_direction(b, region=screener.region_of_index(mk))["state"]
+            except Exception:  # noqa: BLE001
+                pass
+    return out
+
+
+def market_line(states: dict) -> str:
+    return " · ".join(f"{'미장' if k == 'US' else k} {v}" for k, v in (states or {}).items())
+
+
+# ======================================================================
+# 3) 설정·기록
+# ======================================================================
+def data_dir():
+    base = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), ".config")
+    d = os.path.join(base, "LeaderScreener")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def load_settings():
+    d = dict(SETTINGS)
+    try:
+        with open(os.path.join(data_dir(), "settings.json"), encoding="utf-8") as f:
+            d.update(json.load(f))
+    except (OSError, ValueError):
+        pass
+    return d
+
+
+def save_settings(d):
+    try:
+        with open(os.path.join(data_dir(), "settings.json"), "w", encoding="utf-8") as f:
+            json.dump(d, f, ensure_ascii=False, indent=1)
+    except OSError:
+        pass
+
+
+def holdings_path():
+    return os.path.join(data_dir(), "holdings.json")
+
+
+SNAP_COLS = ["ticker", "name", "market", "price", "rs", "rs_raw", "tier", "why", "g_ok", "g_basis", "q_growth", "q_eps_note",
+             "a_yoy", "a_yoy_note", "fy1_eps", "fy2_eps", "fy1_eps_30d", "fy2_eps_30d", "fy1_rev30", "fy2_rev30",
+             "fy1_up30", "fy1_down30", "analysts", "risk_keys", "lk_block", "rk_earn_date", "rk_shares_yoy", "rk_ocf", "rk_ni",
+             "avg_value", "ret_10d", "from_high", "above_50", "above_200", "sector", "industry", "est_src"]
+
+
+def save_snapshot(res: pd.DataFrame, when: dt.datetime | None = None):
+    """스캔 결과를 날짜별로 저장 — 나중에 '그때의 판정'이 실제로 맞았는지 확인하는 자료."""
+    when = when or dt.datetime.now()
+    d = os.path.join(data_dir(), "snapshots")
+    os.makedirs(d, exist_ok=True)
+    path = os.path.join(d, f"{when:%Y%m%d_%H%M}.csv")
+    res[[c for c in SNAP_COLS if c in res.columns]].assign(scan_time=when.isoformat(timespec="minutes")).to_csv(
+        path, index=False, encoding="utf-8-sig")
+    return path
+
+
+def record_picks(res: pd.DataFrame, when: dt.datetime | None = None):
+    """⭐ 후보·⚠ 위험 확인 종목을 추적 목록에 추가 (선정일 가격 기준). 같은 날 다시 스캔하면 덮어쓴다."""
+    when = when or dt.datetime.now()
+    if res is None or res.empty:
+        return 0
+    sub = res[res["tier"].isin([CORE, RISK])]
+    if sub.empty:
+        return 0
+    rec = pd.DataFrame({"ticker": sub["ticker"], "name": sub["name"], "market": sub["market"], "price": sub["price"],
+                        "score": sub["rs"], "list": sub["tier"], "date": when.strftime("%Y-%m-%d")})
+    path = os.path.join(data_dir(), "picks.csv")
+    old = pd.read_csv(path) if os.path.exists(path) else pd.DataFrame()
+    allp = pd.concat([old, rec], ignore_index=True).drop_duplicates(["date", "ticker"], keep="last")
+    allp.to_csv(path, index=False, encoding="utf-8-sig")
+    return len(rec)
+
+
+def load_picks():
+    path = os.path.join(data_dir(), "picks.csv")
+    return pd.read_csv(path) if os.path.exists(path) else pd.DataFrame()
+
+
+# ======================================================================
+# 4) 보유 종목 — 검증한 매도 기준(RS 70 미만)으로 점검
+# ======================================================================
+def check_holding(h: dict, r: dict | None, price_df=None, today: dt.date | None = None) -> dict:
+    today = today or dt.date.today()
+    bp = holdings._f(h.get("buy_price"))
+    price = _f(r.get("price")) if r is not None else None
+    if price is None and price_df is not None and len(price_df):
+        price = float(price_df["Close"].astype(float).iloc[-1])
+    try:
+        days = (today - pd.Timestamp(h.get("buy_date")).date()).days
+    except Exception:  # noqa: BLE001
+        days = None
+    row = {**{k: h.get(k) for k in holdings.FIELDS}, "price": price, "pnl": (price / bp - 1) if price and bp else None,
+           "days": days}
+    if r is None or price is None:
+        return {**row, "status": holdings.NODATA, "alerts": "스캔 결과에 없음 — 스캔하면 점검합니다", "n_red": 0, "n_yellow": 0}
+    red, yellow = [], []
+    fp = (lambda v: f"{v:,.0f}") if h.get("market") != "US" and price >= 1000 else (lambda v: f"{v:,.2f}")
+    rs = _f(r.get("rs"))
+    if rs is not None and rs < EXIT_RS:
+        red.append(f"RS {rs:.0f} — {EXIT_RS} 아래로 내려감 (검증한 매도 기준)")
+    stop = holdings._f(h.get("stop"))
+    if stop and price <= stop:
+        red.append(f"직접 정한 손절가 {fp(stop)} 이탈 (현재가 {fp(price)})")
+    g = growth(r)
+    if g["g_ok"] is False:
+        yellow.append(f"실적 성장 조건 이탈 — 분기 EPS {g['q_txt']} · 직전 연도 {g['a_txt']}")
+    if row["pnl"] is not None and row["pnl"] <= -LOSS_WARN:
+        yellow.append(f"매수가 대비 {row['pnl']:+.0%} — 손실이 큼(-{LOSS_WARN:.0%} 이상), 비중 점검")
+    if est_text(r).startswith("▼"):
+        yellow.append("애널리스트 전망치 하향 중")
+    blk = stock_block(r)
+    rest = [x for x in blk.split("; ") if x and not x.startswith("실적 발표")]
+    if rest:
+        yellow.append("위험 점검: " + " · ".join(rest))
+    n = _f(r.get("days_to_earn"))
+    if n is not None and 0 <= n <= quality.EARN_BLOCK_DAYS:
+        yellow.append(f"실적 발표 D-{n:.0f} — 발표 뒤 실적 성장이 이어지는지 확인")
+    status = holdings.SELL if red else holdings.WATCH if yellow else holdings.HOLD
+    alerts = " / ".join([f"🔴 {x}" for x in red] + [f"🟡 {x}" for x in yellow]) or f"이상 없음 (RS {'-' if rs is None else f'{rs:.0f}'})"
+    return {**row, "status": status, "alerts": alerts, "n_red": len(red), "n_yellow": len(yellow), "rs": rs,
+            "tier": r.get("tier"), "g_both": f"분기 {g['q_txt']} · 연간 {g['a_txt']}", "earn_date": r.get("rk_earn_date")}
+
+
+def evaluate_holdings(items: list[dict], out: dict | None, today: dt.date | None = None) -> pd.DataFrame:
+    res = (out or {}).get("res")
+    rows_by = {r["ticker"]: r for r in res.to_dict("records")} if res is not None and not res.empty else {}
+    prices = (out or {}).get("prices") or {}
+    rows = [check_holding(h, rows_by.get(h["ticker"]), prices.get(h["ticker"]), today) for h in items]
+    df = pd.DataFrame(rows)
+    if df.empty:
+        return df
+    df["_o"] = df["status"].map(holdings.ORDER).fillna(9)
+    return df.sort_values(["_o", "pnl"], ascending=[True, True], na_position="last").drop(columns="_o").reset_index(drop=True)
+
+
+def lookup(stock: dict, out: dict, log=print, *, fetch_fn=None, stage2_fn=None, annual_fn=None, today=None, prices=None):
+    """스캔 결과에 없는 종목 하나를 지금 조회 (보유 종목·검색용). RS 는 이미 스캔한 종목들과 견주어 매긴다.
+    반환 (바꿀 결과 dict 또는 None, 안내 문구). out 은 건드리지 않는다."""
+    stock = {**stock}
+    t = stock["ticker"]
+    stock.setdefault("code", t[:6] if t[:6].isdigit() else t)
+    stock.setdefault("name", t)
+    new, pr = run([stock], bench=out.get("bench"), log=log, prices=prices, fetch_fn=fetch_fn, stage2_fn=stage2_fn,
+                  annual_fn=annual_fn, today=today, peers=out["res"])
+    df = pr.get(t)
+    if df is None or not len(df):
+        return None, f"'{t}' 의 가격 데이터를 찾지 못했습니다. 티커(코드)가 맞는지 확인하세요 (미장은 Yahoo 티커 — 예: TSM, BRK-B)."
+    prev = out["res"]
+    merged = new if prev is None or prev.empty else pd.concat([prev[prev["ticker"] != t], new], ignore_index=True)
+    name = next(iter(new["name"]), t)
+    return ({"res": sort_result(merged), "prices": {**out["prices"], **{k: v for k, v in pr.items() if v is not None}},
+             "looked_up": list(dict.fromkeys(list(out.get("looked_up") or []) + [t]))},
+            f"{name} ({t}) 조회 완료 — 결과 표에 넣었습니다 (다음 전체 스캔 때는 다시 빠집니다).")
+
+
+def check_holdings(out: dict, log=print, items=None, lookup_fn=None):
+    """보유 종목 점검. 스캔 범위 밖의 보유 종목은 그 종목만 따로 조회해 결과에 넣는다."""
+    items = holdings.load(holdings_path()) if items is None else items
+    if not items:
+        out["holdings"] = pd.DataFrame()
+        return out["holdings"]
+    have = set(out["res"]["ticker"]) if out.get("res") is not None and not out["res"].empty else set()
+    for st in holdings.stocks(items):
+        if st["ticker"] in have:
+            continue
+        log(f"💼 보유 종목 {st['name']} ({st['ticker']}) — 스캔 범위 밖이라 따로 조회합니다")
+        try:
+            patch, msg = (lookup_fn or lookup)(st, out, log=log)
+        except Exception as e:  # noqa: BLE001
+            log(f"  조회 실패: {e}")
+            continue
+        if patch:
+            out.update(patch)
+        else:
+            log("  " + msg)
+    df = out["holdings"] = evaluate_holdings(items, out)
+    log(holdings.summary(df))
+    for r in df[df["status"].isin([holdings.SELL, holdings.WATCH])].to_dict("records"):
+        log(f"  {r['status']} {r['name']} ({r['ticker']}): {r['alerts']}")
+    return df
+
+
+# ======================================================================
+# 5) 설정 → 스캔 → 기록 (화면과 자동 스캔이 함께 쓴다)
+# ======================================================================
+def scan_all(cfg: dict, log=print, progress=None):
+    import earnscan
+    import health
+    uni = earnscan.load_universe(cfg, log)
+    log(f"총 {len(uni)}종목 — 가격·실적·전망치를 받아 RS 와 실적 성장을 판정합니다.")
+    bench = earnscan.load_bench(log)
+    states = market_states(bench)
+    if states:
+        log("시장 국면(참고) — " + market_line(states))
+    res, prices = run(uni, bench=bench, log=log, progress=progress)
+    warns = health.check("leaders", uni, prices, res, bench)
+    for w in warns:
+        log("⚠ " + w)
+    path = save_snapshot(res) if not res.empty else "-"
+    n = record_picks(res)
+    log(f"스냅샷 저장: {path} · 추적 목록에 {n}건 기록")
+    out = {"res": res, "prices": prices, "bench": bench, "universe": uni, "warnings": warns, "markets": states}
+    check_holdings(out, log)
+    return out
+
+
+def summary(out: dict):
+    """자동 스캔 기록용 한 줄 요약."""
+    res = out["res"]
+    if res is None or res.empty:
+        return {"결과": "없음"}
+
+    def cnt(tier):
+        s = res[res["tier"] == tier]
+        return f"{len(s)} (국장 {int((s['market'] != 'US').sum())} · 미장 {int((s['market'] == 'US').sum())})"
+    d = {CORE: cnt(CORE), RISK: cnt(RISK), WATCH: cnt(WATCH)}
+    h = out.get("holdings")
+    if h is not None and not h.empty:
+        c = h["status"].value_counts()
+        d["보유 종목"] = f"{len(h)}종목 (🔴 매도 검토 {int(c.get(holdings.SELL, 0))} · 🟡 주의 {int(c.get(holdings.WATCH, 0))})"
+        red = h[h["status"] == holdings.SELL]
+        if len(red):
+            d["🔴 매도 검토"] = ", ".join(str(x) for x in red["name"].head(8))
+    return d

@@ -66,6 +66,28 @@ jobs:
           $last = "$env:APPDATA\StockScreenerCache\auto\earnings_last.json"
           Get-Content $last -ErrorAction SilentlyContinue
           if ($p.ExitCode -ne 0 -or -not (Test-Path $last)) { exit 1 }
+      - name: Build exe (주도주 스크리너 — RS × 실적 성장)
+        run: >
+          python -m PyInstaller --noconfirm --onefile --windowed --name Leaders_Screener
+          --collect-all yfinance --collect-all curl_cffi --collect-all FinanceDataReader
+          --collect-data certifi --hidden-import matplotlib.backends.backend_tkagg ld_app.py
+      - name: Smoke test exe (주도주 스크리너)
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $p = Start-Process -FilePath dist\Leaders_Screener.exe -ArgumentList "--selftest" -Wait -PassThru
+          Get-Content selftest_ld.log -ErrorAction SilentlyContinue
+          if ($p.ExitCode -ne 0) { exit 1 }
+      - name: Auto-scan self-test (leaders)
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $env:APPDATA = "$PWD\autotest_leaders"
+          New-Item -ItemType Directory -Force -Path $env:APPDATA | Out-Null
+          $p = Start-Process -FilePath dist\Leaders_Screener.exe -ArgumentList "--auto-selftest" -Wait -PassThru
+          $last = "$env:APPDATA\StockScreenerCache\auto\leaders_last.json"
+          Get-Content $last -ErrorAction SilentlyContinue
+          if ($p.ExitCode -ne 0 -or -not (Test-Path $last)) { exit 1 }
       - uses: actions/upload-artifact@v4
         with:
           name: CANSLIM_Screener-windows
@@ -74,3 +96,7 @@ jobs:
         with:
           name: Earnings_Screener-windows
           path: canslim/dist/Earnings_Screener.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Leaders_Screener-windows
+          path: canslim/dist/Leaders_Screener.exe

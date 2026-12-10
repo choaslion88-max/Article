@@ -2,7 +2,7 @@
 
 XML 로 등록하는 이유: schtasks 명령 옵션만으로는 '놓친 실행은 켜진 뒤 바로 실행(StartWhenAvailable)',
 '배터리여도 실행' 같은 설정을 줄 수 없다. 조회도 XML 로 해서 Windows 언어 설정과 관계없이 읽는다.
-작업 이름: \\StockScreener\\{CANSLIM|Earnings}_AutoScan  (현재 사용자 권한)
+작업 이름: \\StockScreener\\{CANSLIM|Earnings|Leaders}_AutoScan  (현재 사용자 권한)
 """
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ import tempfile
 from xml.sax.saxutils import escape
 
 FOLDER = "StockScreener"
-TASKS = {"canslim": "CANSLIM", "earnings": "Earnings", "_selftest": "_SelfTest"}
+TASKS = {"canslim": "CANSLIM", "earnings": "Earnings", "leaders": "Leaders", "_selftest": "_SelfTest"}
 LEGACY = ("EarningsMomentum", "EarningsInflection")     # 통합 전 두 프로그램의 작업 이름
 WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday")
 WEEKEND = ("Saturday", "Sunday")
