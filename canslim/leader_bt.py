@@ -5,6 +5,7 @@
   2. '그때 이미 발표돼 있던' 실적 성장이 더해 주는 게 있나   (미장: SEC 공시 분기 EPS / 국장: 직전 회계연도 EPS)
   3. 매달 갈아타는 포트폴리오로 굴렸을 때 연 수익률·낙폭
   4. 같은 종목을 사고 파는 규칙만 바꿨을 때 (-7%/+20%, 그냥 보유, RS 70 미만 매도 …)
+  5. 비싼 종목(최근 회계연도 이익 기준 PER 이 그 달 대상 중앙값의 몇 배인가)을 빼면 나아졌나   (국장 · 미장)
 
 미래 정보를 쓰지 않으려고 한 것
   · 대상 종목: '지금' 상위 종목이 아니라 '그 시점' 상위 종목 — 미장은 그 시점 50일 평균 거래대금 상위 500,
@@ -97,9 +98,10 @@ def build(close, vol, pick, market_ok):
 
 def sec_eps(us):
     """미장: 공시(10-Q·10-K)마다 '이번 기간 EPS'와 같은 공시 안의 '전년 같은 기간 EPS' — 공시일 기준이라 미래 정보 없음,
-    같은 공시 안의 값끼리 비교하므로 주식 분할이 있어도 같은 기준."""
+    같은 공시 안의 값끼리 비교하므로 주식 분할이 있어도 같은 기준.
+    반환 (분기·연간 성장 표, 10-K 연간 EPS 표 — PER 계산용, 분할 조정)."""
     cik = cat.cik_map(None)
-    rows = []
+    rows, ann = [], []
     for u in us:
         c = cik.get(u["ticker"].upper())
         if not c:
@@ -123,16 +125,38 @@ def sec_eps(us):
                 continue
             if fd >= dt.date(2021, 6, 1):
                 by.setdefault((f["accn"], f["form"], fd), []).append((s, e, float(f["val"])))
+        yearly = []
         for (_, form, fd), fs in by.items():
             lo, hi = (80, 100) if form == "10-Q" else (350, 380)
             per = [x for x in fs if lo <= (x[1] - x[0]).days <= hi]
             if not per:
                 continue
             cur = max(per, key=lambda x: x[1])
+            if form == "10-K" and (fd - cur[1]).days <= 150:
+                yearly.append((fd, {x[1]: x[2] for x in per}))
             prev = [x for x in per if 350 <= (cur[1] - x[1]).days <= 380]
             if prev and (fd - cur[1]).days <= 150:
                 rows.append({"ticker": u["ticker"], "filed": pd.Timestamp(fd), "eps": cur[2], "eps_prev": prev[0][2]})
-    return pd.DataFrame(rows).sort_values(["ticker", "filed"]).reset_index(drop=True)
+        ann += [{"ticker": u["ticker"], "filed": pd.Timestamp(fd), "eps_a": v} for fd, v in annual_adj(yearly)]
+    return (pd.DataFrame(rows).sort_values(["ticker", "filed"]).reset_index(drop=True),
+            pd.DataFrame(ann, columns=["ticker", "filed", "eps_a"]).sort_values(["ticker", "filed"]).reset_index(drop=True))
+
+
+def annual_adj(filings):
+    """10-K 들 [(공시일, {회계연도 말: EPS})] → [(공시일, 그해 EPS — 지금의 주식 수 기준)].
+    주가는 분할 조정돼 있는데 공시 당시 EPS 는 분할 전 기준이라 그대로 나누면 PER 이 틀린다(예: NVDA 10:1 분할 전 EPS 11.93 → 1.19).
+    다음 해 10-K 에 다시 적힌 '전년도 EPS' 와 견주어 그 사이의 분할 비율을 찾아 뒤에서부터 곱해 맞춘다."""
+    filings = sorted(filings, key=lambda x: x[0])
+    cur = [(fd, m[max(m)], max(m)) for fd, m in filings]                 # (공시일, 그해 EPS, 회계연도 말)
+    out, k_adj = [], 1.0
+    for k in range(len(filings) - 1, -1, -1):
+        if k < len(filings) - 1:
+            again = filings[k + 1][1].get(cur[k][2])                       # 다음 해 공시에 다시 적힌 같은 해 EPS
+            r = cur[k][1] / again if again and cur[k][1] and again * cur[k][1] > 0 else 1.0
+            if r >= 1.3 or r <= 0.77:                                      # 분할(또는 병합)로 볼 만큼 다를 때만
+                k_adj *= r
+        out.append((filings[k][0], cur[k][1] / k_adj))
+    return out[::-1]
 
 
 def us_growth(P, E):
@@ -183,6 +207,83 @@ def kr_growth(P):
             return "감소" if g < 0 else "0~25%" if g < 0.25 else "25~100%" if g < 1 else "100%↑"
         return "흑자 전환" if prev <= 0 < cur else "적자"
     return [bucket(t, d) for t, d in zip(P["ticker"], P["date"])]
+
+
+def us_per(P, A, close):
+    """미장: 그 시점에 공시돼 있던 최근 회계연도 EPS(10-K, 400일 이내) 기준 PER. 적자·자료 없음은 NaN."""
+    by = {t: g for t, g in A.groupby("ticker")}
+    out = []
+    for t, d in zip(P["ticker"], P["date"]):
+        a = by.get(t)
+        i = -1 if a is None else int(np.searchsorted(a["filed"].values, np.datetime64(d), side="right")) - 1
+        if i < 0 or (d - a["filed"].iloc[i]).days > 400:
+            out.append(np.nan)
+            continue
+        eps, px = a["eps_a"].iloc[i], close.at[d, t]
+        out.append(px / eps if eps > 0 and px > 0 else np.nan)
+    return out
+
+
+def kr_per(P, capnow, close, lastpx):
+    """국장: 그 시점 추정 시가총액 ÷ 직전 회계연도 순이익(결산 후 95일 지난 것). 시가총액은 억원 단위."""
+    ni = {}
+    for t in sorted(P["ticker"].unique()):
+        try:
+            a = ydata.statements(t)["a"]
+        except Exception:  # noqa: BLE001
+            continue
+        if a is None or a.empty:
+            continue
+        for k in ("Net Income Common Stockholders", "Net Income"):
+            if k in a.index:
+                s = pd.to_numeric(a.loc[k], errors="coerce").dropna().sort_index()
+                if len(s):
+                    ni[t] = s
+                    break
+    out = []
+    for t, d in zip(P["ticker"], P["date"]):
+        s = ni.get(t)
+        av = None if s is None else s[s.index + pd.Timedelta(days=95) <= d]
+        if av is None or not len(av) or (d - av.index[-1]).days > 480:
+            out.append(np.nan)
+            continue
+        e, cap = float(av.iloc[-1]), capnow[t] * 1e8 * close.at[d, t] / lastpx[t]
+        out.append(cap / e if e > 0 and cap > 0 else np.nan)
+    return out
+
+
+VALB = (("싼 편 (0.8배 미만)", 0, 0.8), ("보통 (0.8~1.5배)", 0.8, 1.5), ("비싼 편 (1.5~2.5배)", 1.5, 2.5), ("매우 비쌈 (2.5배↑)", 2.5, 1e12))
+
+
+def value_report(P, rule, name, hot=2.5):
+    """규칙에 맞는 종목을 'PER ÷ 그 달 대상 전체의 PER 중앙값' 으로 나눠 이후 성과를 본다 (P 에 pe 열)."""
+    P = P.assign(rel=P["pe"] / P.groupby("date")["pe"].transform("median"))
+    D = P[P["xf3m"].notna()]
+    L = D[rule(D)]
+
+    def row(s, lab):
+        if len(s) < 20:
+            return
+        m = s.groupby("date")["xf3m"].mean()
+        print(f"  {lab:>18s}: 관측 {len(s):5d} · 대상 평균 대비 {s['xf3m'].mean():+6.2%} · 플러스 {(s['f3m'] > 0).mean():.0%}"
+              f" · 이긴 달 {(m > 0).mean():.0%} · 3개월 -20%↓ {(s['f3m'] < -0.2).mean():.0%} · PER 중앙값 {s['pe'].median():.0f}")
+    print(f"\n== {name} — 비싼 정도별  [3개월 뒤]   (PER 계산된 비율 {D['pe'].notna().mean():.0%} · 대상 전체 PER 중앙값 {D['pe'].median():.0f})")
+    for lab, lo, hi in VALB:
+        row(L[(L["rel"] >= lo) & (L["rel"] < hi)], lab)
+    na = L[L["rel"].isna()]
+    if len(na) >= 20:
+        print(f"  {'PER 계산 불가(적자 등)':>18s}: 관측 {len(na):5d} · 대상 평균 대비 {na['xf3m'].mean():+6.2%} · 플러스 {(na['f3m'] > 0).mean():.0%}"
+              f" · 3개월 -20%↓ {(na['f3m'] < -0.2).mean():.0%}")
+    print(f"  연도별 — 매우 비쌈({hot}배↑) / 그 밖(PER 있는 것): " + " · ".join(
+        f"{y}: {x[x['rel'] >= hot]['xf3m'].mean():+.1%} / {x[x['rel'] < hot]['xf3m'].mean():+.1%}"
+        for y, x in L.groupby(L["date"].dt.year)))
+    print("  포트폴리오 (매달 갈아탐, 비용 반영)")
+    sim(P, rule, "규칙 전부")
+    sim(P, lambda g: rule(g) & ~(g["rel"] >= hot), f"  └ 매우 비싼 종목({hot}배↑) 제외")
+    for th in (2.0, 3.0):                                                  # 기준을 바꿔도 같은가
+        sim(P, lambda g, th=th: rule(g) & ~(g["rel"] >= th), f"  └ {th}배↑ 제외")
+    sim(P, lambda g: rule(g) & ~(g["rel"] >= 1.5), "  └ 비싼 종목(1.5배↑) 제외")
+    sim(P, lambda g: rule(g) & (g["rel"] >= hot), f"  └ 매우 비싼 종목({hot}배↑)만")
 
 
 # ---------------------------------------------------------------- 표
@@ -326,7 +427,8 @@ def main():
     fu = frames(prices, ust)
     PU, rsu = build(fu[0], fu[4], lambda i, raw, val: val[raw.notna() & val.notna()].nlargest(US_TOP).index, ok_of(lambda t: "US"))
     print("미장 SEC 공시 실적 받는 중...", flush=True)
-    PU["cb"] = us_growth(PU, sec_eps(us))
+    E, A = sec_eps(us)
+    PU["cb"] = us_growth(PU, E)
     PU["c"] = PU["cb"].isin(US_GOOD)
     half = PU["date"] < SPLIT
     print(f"\n################ 미장 — 그 시점 거래대금 상위 {US_TOP} · {PU['date'].min().date()} ~ {PU['date'].max().date()}")
@@ -346,6 +448,8 @@ def main():
     sim(PU, lambda g: (g["rs"] >= 90) & ~g["c"], "RS 90↑ 인데 실적 성장 없음")
     sim(PU, lambda g: (g["rs"] >= 90) & g["c"], "RS 90↑ + 실적 성장, 시장 약세 달은 현금", cash=lambda g: g["mok"].mean() < 0.5)
     exits(PU, rsu, fu, lambda t: bench.get("US"), "미장 RS 90↑")
+    PU["pe"] = us_per(PU, A, fu[0])
+    value_report(PU, lambda g: (g["rs"] >= 90) & g["c"], "미장 RS 90↑ + 실적 성장")
 
     # ---- 국장: 그 시점 추정 시가총액 상위 300
     caps = kr_caps()
@@ -381,6 +485,9 @@ def main():
     sim(PK, lambda g: (g["rs"] >= 90) & g["c"], "RS 90↑ + 실적 성장", start)
     sim(PK, lambda g: (g["rs"] >= 80) & ~g["c"], "RS 80↑ 인데 실적 성장 없음", start)
     exits(PK, rsk, fk, lambda t: bench.get(caps[t][1]), "국장 RS 80~94", 80, 95)
+    G = PK[PK["date"] >= start].copy()
+    G["pe"] = kr_per(G, capnow, fk[0], lastpx)
+    value_report(G, lambda g: (g["rs"] >= 80) & (g["rs"] < 95) & g["c"], "국장 RS 80~94 + 실적 성장")
     print(f"\n끝 ({time.time() - t0:.0f}s)")
 
 

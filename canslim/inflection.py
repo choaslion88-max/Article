@@ -305,24 +305,28 @@ def add_metrics(r: dict, today: dt.date | None = None):
     return r
 
 
-def apply_valuation(rows: list[dict]):
-    """업종(없으면 섹터·시장) 중앙값 '내년 EPS 기준 PER'을 적정 멀티플로 써서 적정가치·상승 여력·하락 위험 계산."""
+def apply_valuation(rows: list[dict], exclude_self: bool = False):
+    """업종(없으면 섹터·시장) 중앙값 '내년 EPS 기준 PER'을 적정 멀티플로 써서 적정가치·상승 여력·하락 위험 계산.
+    exclude_self=True 이면 중앙값을 낼 때 그 종목 자신은 뺀다 (주도주 스크리너가 쓴다 — 자기 PER 이 곧 중앙값이 되어
+    '현재가 = 적정가'로 나오는 것을 막는다)."""
     def region(r):
         return "US" if r.get("market") == "US" else "KR"
     pes = []
-    for r in rows:
+    for i, r in enumerate(rows):
         p, e2 = r.get("price"), r.get("fy2_eps")
         if not _m(p) and not _m(e2) and e2 > 0 and not r.get("fx_mismatch"):
             pe = p / e2
             if 3 <= pe <= 80:
-                pes.append((region(r), r.get("industry"), r.get("sector"), pe))
-    pe_df = pd.DataFrame(pes, columns=["region", "industry", "sector", "pe"])
-    for r in rows:
+                pes.append((region(r), r.get("industry"), r.get("sector"), pe, i))
+    pe_df = pd.DataFrame(pes, columns=["region", "industry", "sector", "pe", "i"])
+    for i, r in enumerate(rows):
         r["fair_pe"] = r["fair_pe_basis"] = r["fair_value"] = r["upside"] = r["bear_value"] = r["downside"] = None
         p, e2 = r.get("price"), r.get("fy2_eps")
         if pe_df.empty or _m(p) or _m(e2) or e2 <= 0 or r.get("fx_mismatch"):
             continue
         reg = pe_df[pe_df["region"] == region(r)]
+        if exclude_self:
+            reg = reg[reg["i"] != i]
         pe, basis = None, None
         for col, lab in (("industry", "업종"), ("sector", "섹터")):
             g = reg[reg[col] == r.get(col)] if r.get(col) else reg.iloc[0:0]

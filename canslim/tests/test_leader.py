@@ -182,3 +182,113 @@ def test_lookup_and_holdings(monkeypatch, tmp_path):
     assert set(ld.load_picks()["list"]) <= {ld.CORE, ld.RISK} and os.path.exists(ld.save_snapshot(out["res"]))
     hd.save(items, ld.holdings_path())
     assert [x["ticker"] for x in hd.load(ld.holdings_path())] == ["U39", "U00", "NEW"] and hd.load() == []   # 실적 스크리너 목록과 따로
+
+
+# ---------------------------------------------------------------- 매수 판단 · 할 일 · 적정가 · 거품
+def test_verdict_labels_and_todo():
+    j = lambda **kw: ld.judge(_r(**kw))  # noqa: E731
+    assert (ld.CORE, ld.RISK, ld.WATCH, ld.NONE) == ("🟢 매수", "⏸ 매수 보류", "👀 관찰", "✖ 매수 아님")
+    buy = j()
+    assert buy["tier"] == ld.CORE and buy["todo"] == "매수 대상 — 여러 종목에 나눠서"
+    hold = j(risk_block="실적 발표 D-3(12/13) — 발표 뒤 매수 검토", days_to_earn=3)
+    assert hold["tier"] == ld.RISK and hold["todo"] == "보류 — 실적 발표(D-3) 뒤 조건 유지되면 매수"
+    both = j(risk_block="주식 수 +15%(1년) — 희석 확인(증자·전환·인수 대가); 거래대금 부족(50일 평균 $1M < $5M)")
+    assert both["todo"] == "보류 — 증자·주식 수 증가 내용 확인 뒤 판단 · 거래대금 적음 — 사더라도 소액만"
+    # 공시가 여러 건이면 사유 문구 안에 '; ' 가 들어 있다 (실데이터: 티엘비) → 한 가지 할 일로 묶는다
+    two = j(market="KOSPI", rs=88, risk_block="유상증자 결정(2026-07-02); 유상증자 결정(2026-05-28) — 주식 수 증가(희석)")
+    assert two["tier"] == ld.RISK and two["todo"] == "보류 — 증자·주식 수 증가 내용 확인 뒤 판단"
+    assert "영업현금흐름 적자 원인" in j(risk_block="순이익 흑자인데 영업현금흐름 적자 — 렌탈·리스형이 아니면 주의")["todo"]
+    assert j(rs=87)["todo"] == "아직 아님 — RS 90 이상 되면 매수 대상"
+    assert j(market="KOSPI", rs=78)["todo"] == "아직 아님 — RS 80 이상 되면 매수 대상"
+    assert "과열" in j(market="KOSPI", rs=97)["todo"] and "80~94" in j(market="KOSPI", rs=97)["todo"]
+    assert j(q_growth=None)["todo"].startswith("실적 자료 없음")
+    assert "다음 분기 실적" in j(market="KOSPI", rs=88, q_growth=-0.2, a_yoy=0.8)["todo"]
+    assert j(q_growth=0.1)["todo"] == "매수 아님 — 주가는 강하지만 실적 성장 없음"
+    assert j(rs=60)["todo"] == "매수 아님 — 주가 강도(RS) 부족" and "실적 성장도 없음" in j(rs=60, q_growth=0.0)["todo"]
+    assert j(fetch_failed=True)["todo"].startswith("판정 불가")
+
+
+def _vrow(t, price, fy2, last=None, market="US", industry="반도체", **kw):
+    return {"ticker": t, "name": t, "market": market, "price": price, "fy2_eps": fy2, "industry": industry, "sector": "Tech",
+            "pe_trailing": None if last is None else price / last, "eps_ccy": "USD", "price_ccy": "USD", **kw}
+
+
+def test_fair_value_excludes_self_and_labels():
+    # 같은 업종 6종목: 내년 이익 기준 PER 10·10·10·10·10 과 30 → 30배짜리의 적정 PER 은 '다른 종목' 중앙값 10
+    rows = [_vrow(f"P{k}", 100.0, 10.0, 8.0) for k in range(5)] + [_vrow("RICH", 300.0, 10.0, 8.0)]
+    rows += [_vrow("CHEAP", 60.0, 10.0, 8.0), _vrow("PEAK", 30.0, 10.0, 8.0), _vrow("LOSS", 50.0, -1.0), _vrow("NOEST", 50.0, None),
+             _vrow("FX", 50.0, 5.0, eps_ccy="TWD")]
+    ld.valuation(rows)
+    r = {x["ticker"]: x for x in rows}
+    assert r["RICH"]["fair_pe"] == 10 and r["RICH"]["fair_show"] == 100.0 and abs(r["RICH"]["fv_gap"] - 2.0) < 1e-9
+    assert r["RICH"]["val_state"] == "rich" and r["RICH"]["val_txt"] == "🟠 많이 비쌈 · 적정가의 3.0배"
+    assert r["P0"]["val_state"] == "fair" and r["P0"]["val_txt"] == "⚪ 적정가 근처" and abs(r["P0"]["fv_gap"]) < 1e-9
+    assert r["CHEAP"]["val_state"] == "cheap" and "40% 낮음" in r["CHEAP"]["val_txt"] and abs(r["CHEAP"]["fv_gap"] + 0.4) < 1e-9
+    # 자기 PER 이 업종의 40% 미만 → 이익 정점·일회성 의심: 적정가를 보여 주지 않고 판단 보류
+    assert r["PEAK"]["val_state"] == "peak" and r["PEAK"]["fair_show"] is None and r["PEAK"]["fv_gap"] is None
+    assert "이익 정점" in r["PEAK"]["val_txt"]
+    assert r["LOSS"]["val_txt"] == "계산 불가 · 내년 적자 전망" and r["NOEST"]["val_txt"] == "계산 불가 · 내년 EPS 전망 없음"
+    assert r["FX"]["val_txt"] == "계산 불가 · 주가·전망치 통화 다름" and r["FX"]["fair_show"] is None
+    assert not any(x["val_hot"] for x in rows)                      # 비교할 종목이 30개가 안 되면 거품 판단을 하지 않는다
+    # 자기 자신을 넣으면(변곡점 스크리너의 기본값) 중앙값이 달라질 수 있다 — 기본 동작은 그대로
+    import inflection as ei
+    six = [dict(_vrow(f"S{k}", 100.0 + 20 * k, 10.0), fx_mismatch=False) for k in range(6)]
+    ei.apply_valuation(six)
+    with_self = six[5]["fair_pe"]
+    ei.apply_valuation(six, exclude_self=True)
+    assert with_self == 15 and six[5]["fair_pe"] == 14 and six[0]["fair_pe"] == 16
+
+
+def _hot_rows(market):
+    # 같은 시장 40종목의 최근 연도 이익 기준 PER 이 20 → 중앙값 20. HOT 은 60배(3배), WARM 은 40배(2배)
+    rows = [_vrow(f"{market}{k}", 100.0, 10.0, 5.0, market=market) for k in range(40)]
+    rows += [_vrow("HOT", 100.0, 10.0, 100.0 / 60, market=market, rs=92 if market == "US" else 88, q_growth=0.5, risk_block=""),
+             _vrow("WARM", 100.0, 10.0, 2.5, market=market, rs=92 if market == "US" else 88, q_growth=0.5, risk_block="")]
+    ld.valuation(rows)
+    return {x["ticker"]: x for x in rows}
+
+
+def test_bubble_flag_holds_korean_buys_but_only_marks_us():
+    kr = _hot_rows("KOSPI")
+    assert kr["HOT"]["val_hot"] and abs(kr["HOT"]["pe_rel"] - 3.0) < 1e-9 and not kr["WARM"]["val_hot"]
+    # 내년 이익 전망 기준으로는 비싸지 않다(업종과 같은 PER) → 그 사실도 같이 적는다
+    assert kr["HOT"]["val_txt"] == "🔴 거품 주의 · PER 60배 (국장 중앙값의 3.0배) · 내년 전망대로면 비싸지 않음"
+    j = ld.judge(kr["HOT"])
+    assert j["tier"] == ld.RISK and "거품 주의" in j["why"] and "최근 연도 이익 기준 PER 60배" in j["lk_block"]
+    assert j["todo"] == "보류 — 거품 주의 (다음 실적에서 이익이 따라오는지 확인)"
+    assert ld.judge(kr["WARM"])["tier"] == ld.CORE                  # 2배는 기준(2.5배) 미만
+    us = _hot_rows("US")
+    assert us["HOT"]["val_hot"] and "미장 중앙값의 3.0배" in us["HOT"]["val_txt"]
+    j = ld.judge(us["HOT"])                                          # 미장: 검증에서 차이가 없었다 → 매수는 그대로, 표시만
+    assert j["tier"] == ld.CORE and j["todo"] == "매수 대상 · 🔴 거품 주의 → 비중 작게" and "거품 주의" in j["notes"] and j["lk_block"] == ""
+    # 거품 주의는 종목의 다른 조건을 바꾸지 않는다 (RS 가 낮으면 그대로 매수 아님)
+    assert ld.judge({**kr["HOT"], "rs": 60})["tier"] == ld.NONE
+    # 국장·미장은 서로 다른 중앙값으로 본다
+    mixed = [_vrow(f"K{k}", 100.0, 10.0, 10.0, market="KOSPI") for k in range(40)] + \
+            [_vrow(f"U{k}", 100.0, 10.0, 2.0, market="US") for k in range(40)] + [_vrow("X", 100.0, 10.0, 100.0 / 30, market="KOSPI")]
+    ld.valuation(mixed)
+    assert mixed[-1]["val_hot"] and abs(mixed[-1]["pe_rel"] - 3.0) < 1e-9          # 국장 중앙값 10 의 3배 (미장 50 과 섞지 않음)
+
+
+def test_run_attaches_fair_value_and_lookup_uses_scanned_peers(monkeypatch, tmp_path):
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    res, prices, uni, kw, _ = _scan(monkeypatch)
+    for col in ("todo", "fair_show", "fv_gap", "val_txt", "val_state", "val_hot", "pe_rel", "fair_pe_basis"):
+        assert col in res.columns, col
+    assert res["fair_show"].notna().sum() > 40 and (res["todo"].str.len() > 0).all()
+    us = res[res["market"] == "US"].set_index("ticker")
+    assert us.loc["U39", "fv_gap"] > us.loc["U00", "fv_gap"]                             # 같은 이익 전망이면 주가가 높을수록 비쌈
+    out = {"res": res, "prices": prices, "bench": {}}
+    patch, _ = ld.lookup({"ticker": "NEW", "market": "US"}, out, **kw)
+    new = patch["res"].set_index("ticker").loc["NEW"]
+    assert new["fair_show"] > 0 and new["val_state"] in ("rich", "bubble") and new["fv_gap"] > 1   # 스캔한 종목들과 견준 적정가
+    snap = pd.read_csv(ld.save_snapshot(res))
+    assert {"fair_value", "fv_gap", "pe_rel", "val_hot", "val_state"} <= set(snap.columns)
+
+
+def test_old_pick_labels_are_read_with_new_names(monkeypatch, tmp_path):
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    pd.DataFrame({"ticker": ["A", "B"], "name": ["A", "B"], "market": ["US", "US"], "price": [1.0, 2.0], "score": [95, 92],
+                  "list": ["⭐ 주도주 후보", "⚠ 후보 · 위험 확인"], "date": ["2026-12-09"] * 2}).to_csv(
+        os.path.join(ld.data_dir(), "picks.csv"), index=False, encoding="utf-8-sig")
+    assert list(ld.load_picks()["list"]) == [ld.CORE, ld.RISK]

@@ -2,8 +2,12 @@
 
 규칙 (검증: leader_bt.py · 문서: LEADERS.md)
   고르기   미장 RS 90↑ / 국장 RS 80~94  그리고  분기 EPS 전년 대비 +25%↑ 또는 흑자 전환
+  판단     🟢 매수 · ⏸ 매수 보류(실적 발표 임박·희석·현금흐름·거래대금 / 국장은 거품 주의도) · 👀 관찰 · ✖ 매수 아님
   사는 때  돌파를 기다리지 않는다. 실적 발표 7일 이내만 '발표 뒤 매수'
   파는 때  RS 가 70 아래로 내려가면 매도 검토. 고정 익절(+20%)·좁은 손절(-7%)은 쓰지 않는다
+  적정가   내년 EPS 전망 × 같은 업종 다른 종목들의 PER 중앙값 — 표시만 한다(과거 전망치가 없어 검증 불가)
+  거품     최근 회계연도 이익 기준 PER 이 같은 시장 중앙값의 2.5배↑ → 🔴 거품 주의. 검증에서 국장은 뚜렷이 부진해 매수 보류,
+           미장은 뚜렷한 차이가 없어 표시만 한다
 
 왜 이렇게 했나 — 4년치 가격(국장 전 종목 + 미장 S&P 1500)과 미국 공시 실적 3만 건으로 확인한 것
   · RS 만 높고 실적 성장이 없는 종목은 부진했고, 둘이 같이 있을 때만 차이가 났다 (두 시장 공통)
@@ -26,6 +30,7 @@ import pandas as pd
 import datacache
 import earnmom as em
 import holdings
+import inflection as ei
 import quality
 
 US_RS_MIN = 90                # 미장: RS 90 이상
@@ -36,42 +41,67 @@ EXIT_RS = 70                  # 보유 종목: RS 가 이 아래로 내려가면
 LOSS_WARN = 0.20              # 보유 종목: 매수가 대비 -20% → 주의 (검증에서 손절은 수익을 깎았으므로 '주의'로만)
 EST_DOWN = -0.03              # 올해·내년 전망이 30일 새 3% 넘게 하향 → 표시
 HOT_10D = 0.20                # 최근 10거래일 +20% 넘게 급등 → 표시만
-CORE, RISK, WATCH, NONE = "⭐ 주도주 후보", "⚠ 후보 · 위험 확인", "👀 관찰", "-"
+VAL_CHEAP, VAL_RICH, VAL_VERY = 0.80, 1.25, 2.0   # 현재가 ÷ 적정가 — 쌈 / 비쌈 / 많이 비쌈 (표시 기준. 과거 전망치가 없어 검증하지 못했다)
+PE_HOT = 2.5                  # 최근 회계연도 이익 기준 PER 이 같은 시장 중앙값의 2.5배↑ → 거품 주의 (검증: 국장은 매수 보류)
+PE_PEERS_MIN = 30             # 그 중앙값을 낼 최소 종목 수
+CORE, RISK, WATCH, NONE = "🟢 매수", "⏸ 매수 보류", "👀 관찰", "✖ 매수 아님"
 ORDER = {CORE: 0, RISK: 1, WATCH: 2, NONE: 3}
+OLD_TIERS = {"⭐ 주도주 후보": CORE, "⚠ 후보 · 위험 확인": RISK}   # 이전 판 이름으로 기록된 추적 목록을 읽을 때
 SETTINGS = {"kr": True, "us": True, "kr_n": "300", "ndx": True, "mid": False, "small": False, "use_cache": True}
 EVIDENCE = """[검증 요약] 매달 조건에 맞는 종목을 같은 금액씩 사서 한 달 뒤 다시 고른 포트폴리오 (비용 반영, 그 시점에 상위였던 종목만 대상)
-            다시 돌려 보기:  python leader_bt.py   ·   자세한 표: LEADERS.md
+            다시 돌려 보기:  python leader_bt.py   ·   자세한 표: LEADERS.md   ·   아래 숫자는 2026-12-10 실행 결과
+            (국장 숫자는 돌릴 때마다 1%p 안팎 달라집니다 — 과거 시가총액을 그날의 시가총액으로 추정해 대상 종목이 조금 바뀌기 때문)
 
- 미장 (2023-01 ~ 2026-11 · 그 시점 거래대금 상위 500)        연 수익률   최대 낙폭   2023  2024  2025  2026
+ 미장 (2023-01 ~ 2026-12 · 그 시점 거래대금 상위 500)        연 수익률   최대 낙폭   2023  2024  2025  2026
    대상 전체                                                 +15%       -14%       +6%  +21%  +12%   +9%
    RS 90↑ 만                                                 +24%       -32%      +13%  +59%  +29%   -4%
    실적 성장만 (EPS +25%↑·흑자 전환)                          +17%       -15%       +5%  +31%  +17%   +6%
-   RS 90↑ + 실적 성장  ← 이 프로그램의 규칙                    +36%       -37%      +29%  +71%  +51%   +1%
+   RS 90↑ + 실적 성장  ← 🟢 매수의 조건                        +36%       -37%      +29%  +71%  +51%   +1%
    RS 90↑ 인데 실적 성장 없음                                  +10%       -30%       +3%  +43%   +2%   -8%
 
- 국장 (2024-04 ~ 2026-11 · 그 시점 추정 시가총액 상위 300)    연 수익률   최대 낙폭   2024  2025  2026
-   대상 전체                                                 +12%       -31%       -6%  +81%  -20%
-   RS 80~94 만                                               +14%       -53%       +4% +123%  -40%
-   실적 성장만 (직전 연도 EPS +25%↑·흑자 전환)                 +19%       -34%       +4%  +86%  -19%
-   RS 80~94 + 실적 성장  ← 이 프로그램의 규칙                  +42%       -48%      +24% +153%  -21%
-   RS 80↑ 인데 실적 성장 없음                                   +0%       -57%      -16% +134%  -48%
+ 국장 (2024-04 ~ 2026-12 · 그 시점 추정 시가총액 상위 300)    연 수익률   최대 낙폭   2024  2025  2026
+   대상 전체                                                 +13%       -31%       -6%  +81%  -20%
+   RS 80~94 만                                               +14%       -53%       +4% +124%  -39%
+   실적 성장만 (직전 연도 EPS +25%↑·흑자 전환)                 +19%       -34%       +5%  +86%  -19%
+   RS 80~94 + 실적 성장  ← 🟢 매수의 조건 (거품 주의 제외 전)   +43%       -48%      +25% +152%  -20%
+   RS 80↑ 인데 실적 성장 없음                                   -1%       -57%      -17% +134%  -50%
 
 [파는 규칙] 같은 종목을 매달 말 다음날 시가에 샀을 때, 파는 규칙만 다르게 (거래당 평균)
                                         미장 RS 90↑                  국장 RS 80~94
-   그냥 3개월 보유                    승률 54% · 평균  +7.7%        승률 48% · 평균  +7.0%
+   그냥 3개월 보유                    승률 54% · 평균  +7.7%        승률 49% · 평균  +7.0%
    손절 -7% / 익절 +20% (CAN SLIM)    승률 36% · 평균  +2.1%        승률 30% · 평균  +0.9%   (평균 18일 / 9일 만에 끝남)
-   익절 +20% 만                       승률 62% · 평균  +4.7%        승률 63% · 평균  +3.6%   (오르는 종목을 일찍 팖)
-   RS 70 미만이면 매도 (최대 12개월)   승률 52% · 평균 +34.0%        승률 40% · 평균 +25.4%   (평균 135일 / 100일 보유)  ← 이 프로그램의 매도 기준
+   익절 +20% 만                       승률 62% · 평균  +4.7%        승률 63% · 평균  +3.7%   (오르는 종목을 일찍 팖)
+   RS 70 미만이면 매도 (최대 12개월)   승률 52% · 평균 +34.0%        승률 40% · 평균 +25.9%   (평균 135일 / 101일 보유)  ← 이 프로그램의 매도 기준
+
+[🔴 거품 주의 — 비싼 종목을 빼면 나아졌나]
+ 🟢 매수 조건에 맞는 종목을 '최근 회계연도 이익 기준 PER ÷ 그 달 대상 전체의 PER 중앙값' 으로 나눈 3개월 뒤 성과
+                                        미장 RS 90↑ + 실적 성장              국장 RS 80~94 + 실적 성장
+                                        대상 평균 대비   -20%↓ 급락 비율      대상 평균 대비   -20%↓ 급락 비율
+   싼 편 (0.8배 미만)                      -0.9%            10%                 +8.9%            17%
+   보통 (0.8~1.5배)                        +9.1%            11%                +15.6%            14%
+   비싼 편 (1.5~2.5배)                     +8.8%            13%                +20.3%            16%
+   매우 비쌈 (2.5배↑)  ← 🔴 거품 주의       +5.0%            17%                 +0.9%            26%
+   연도별 (매우 비쌈 / 그 밖)       2023 +3.8/+6.0 · 2024 +8.0/+5.0 · 2025 +10.9/+11.8 · 2026 -6.7/+6.2    |    2024 +0.9/+9.8 · 2025 +5.5/+16.3 · 2026 -6.2/+20.0
+   포트폴리오  매우 비싼 종목만 따로        연 +40%                              연  +7%   (2026 -44%)
+               매우 비싼 종목을 뺀 나머지   연 +40%                              연 +70%   (2024 +30% · 2025 +193% · 2026 +3%)
+               (둘을 합친 조건 전부         연 +36%                              연 +43%)
+ → 국장: 3년 모두 '매우 비쌈'이 부진했고 기준을 2배·3배로 바꿔도 같았습니다 → ⏸ 매수 보류에 넣었습니다.
+ → 미장: 해마다 엇갈렸고, 매우 비싼 종목만 따로 사도 나머지와 같았습니다 → 🔴 표시만 합니다 (급락 비율은 17%로 높았으니 비중을 줄이는 근거로만).
+   (미장에서 합친 것이 둘보다 낮은 것은 달마다 두 묶음의 종목 수 비중이 달라서입니다. 월 평균 수익은 +3.5% / +3.7% 로 같았습니다.)
+ · 싸다고 더 좋지도 않았습니다 (미장은 '싼 편'이 가장 부진).
+ · 적정가(내년 EPS 전망 × 같은 업종 다른 종목들의 PER 중앙값)는 과거 전망치가 없어 검증하지 못했습니다 → 판단에 쓰지 않고 표시만 합니다.
+ · 국장 결과는 2년 반 한 구간, '매우 비쌈' 244건입니다. 기존 조건을 정한 뒤 같은 자료로 한 번 더 걸러 본 것이라 우연일 가능성이 더 큽니다.
 
 [꼭 알아야 할 것]
- · 승률이 높은 방식이 아닙니다. 프로그램의 규칙에 맞는 종목도 3개월 뒤 플러스인 비율은 57%였고, 수익은 소수의 큰 상승에서 나왔습니다.
-   3개월 보유 거래에서 상위 10% 를 빼면 평균이 마이너스였습니다(미장 -0.5%, 국장 -3.3%) → 10~20종목으로 나눠 사고, 오르는 종목을 오래 들고 가야 성립합니다.
- · 2026년에는 미장 규칙이 +1%로 대상 전체(+9%)보다 못했습니다. 특히 가을에 강했던 종목이 크게 빠졌습니다. 해마다 통하는 방식이 아닙니다.
- · 4년 한 구간이고 미장은 강세장이었습니다. 연 36%·42% 같은 숫자는 기대 수익이 아닙니다.
+ · 🟢 매수는 '과거에 통했던 조건을 지금 충족한다'는 뜻이지 오른다는 보장이 아닙니다.
+ · 승률이 높은 방식이 아닙니다. 조건에 맞는 종목도 3개월 뒤 플러스인 비율은 57%였고, 수익은 소수의 큰 상승에서 나왔습니다.
+   3개월 보유 거래에서 상위 10% 를 빼면 평균이 마이너스였습니다(미장 -0.5%, 국장 -3.3%) → 여러 종목(검증에서는 평균 20여 종목)에 나눠 사고, 오르는 종목을 오래 들고 가야 성립합니다.
+ · 2026년에는 미장 조건이 +1%로 대상 전체(+9%)보다 못했습니다. 특히 가을에 강했던 종목이 크게 빠졌습니다. 해마다 통하는 방식이 아닙니다.
+ · 4년 한 구간이고 미장은 강세장이었습니다. 연 36%·43% 같은 숫자는 기대 수익이 아닙니다.
  · 지금 상장돼 있는 종목만 썼습니다(상장폐지·지수 편출 종목 제외) → 실제보다 좋게 나왔습니다.
  · 국장 실적은 직전 회계연도 기준 2년 반치로만 검증했습니다. 프로그램은 더 최신인 분기 EPS 를 먼저 봅니다(분기 기준은 미장에서만 검증).
  · 낙폭이 큽니다 (미장 -37%, 국장 -48%).
- · 시장 약세 달에 현금으로 있으면 미장은 연 +36% → +27%, 국장(RS 80~94)은 +13% → +3%로 낮아졌습니다. 다만 2026년 미장은 +1% → +15%로 나았습니다.
+ · 시장 약세 달에 현금으로 있으면 미장은 연 +36% → +27%, 국장(RS 80~94)은 +13% → +3.5%로 낮아졌습니다. 다만 2026년 미장은 +1% → +15%로 나았습니다.
  · 애널리스트 전망치 상향은 과거 자료가 없어 검증하지 못했습니다. 확인 가능한 최근 60일은 오히려 상향 종목이 부진했습니다.
 """
 
@@ -191,12 +221,104 @@ def est_text(r: dict) -> str:
     return t
 
 
+def _val_fields(r: dict, med) -> dict:
+    """한 종목의 적정가 대비 수준과 거품 판단 (apply_valuation 이 붙인 값 + 같은 시장 PER 중앙값 med)."""
+    price, fair = _f(r.get("price")), _f(r.get("fair_value"))
+    own, fpe, pe_t = _f(r.get("pe_fy2")), _f(r.get("fair_pe")), _f(r.get("pe_trailing"))
+    mk = "미장" if is_us(r) else "국장"
+    rel = pe_t / med if pe_t is not None and pe_t > 0 and med else None
+    hot = rel is not None and rel >= PE_HOT
+    peak = fair is not None and bool(r.get("pe_anomaly"))        # 자기 PER 이 업종의 40% 미만 → 이익 정점·일회성 의심
+    ratio = price / fair if price and fair and fair > 0 and not peak else None
+    out = {"pe_rel": rel, "val_hot": bool(hot), "fair_show": None if ratio is None else fair,
+           "fv_gap": None if ratio is None else ratio - 1, "val_block": ""}
+    if hot:                                                      # 이미 번 이익 기준 (적정가는 내년 전망 기준이라 서로 다를 수 있다)
+        out["val_state"] = "bubble"
+        out["val_txt"] = (f"🔴 거품 주의 · PER {pe_t:.0f}배 ({mk} 중앙값의 {rel:.1f}배)"
+                          + (" · 내년 전망대로면 비싸지 않음" if ratio is not None and ratio < VAL_RICH else ""))
+        out["val_block"] = f"거품 주의 — 최근 연도 이익 기준 PER {pe_t:.0f}배({mk} 중앙값의 {rel:.1f}배)"
+    elif peak:
+        out["val_state"] = "peak"
+        out["val_txt"] = f"❔ 판단 보류 · 이익 정점·일회성 의심 (내년 이익 기준 PER {own:.1f}배 · 업종 {fpe:.1f}배)"
+    elif ratio is None:
+        e2 = _f(r.get("fy2_eps"))
+        why = ("주가·전망치 통화 다름" if r.get("fx_mismatch") else "내년 EPS 전망 없음" if e2 is None
+               else "내년 적자 전망" if e2 <= 0 else "비교할 종목 부족")
+        out["val_state"], out["val_txt"] = "na", f"계산 불가 · {why}"
+    elif ratio >= VAL_RICH:
+        out["val_state"], out["val_txt"] = "rich", f"🟠 {'많이 ' if ratio >= VAL_VERY else ''}비쌈 · 적정가의 {ratio:.1f}배"
+    elif ratio <= VAL_CHEAP:
+        out["val_state"], out["val_txt"] = "cheap", f"🟢 쌈 · 적정가보다 {1 - ratio:.0%} 낮음"
+    else:
+        out["val_state"], out["val_txt"] = "fair", "⚪ 적정가 근처"
+    return out
+
+
+def valuation(rows: list[dict], ctx: list[dict] | None = None):
+    """적정가와 거품 판단을 rows 에 붙인다. ctx = 비교 대상으로만 쓰는 종목(한 종목만 조회할 때의 기존 스캔 결과).
+      적정가   = 내년 EPS 전망 × 같은 업종(없으면 섹터·시장) '다른' 종목들의 내년 EPS 기준 PER 중앙값   — 표시만
+      거품 주의 = 최근 회계연도 이익 기준 PER 이 같은 시장 중앙값의 PE_HOT 배 이상                         — 검증한 기준"""
+    own = {r.get("ticker") for r in rows}
+    allr = rows + [c for c in (ctx or []) if c.get("ticker") not in own]
+    for r in allr:
+        r["fx_mismatch"] = em._ccy_mismatch(r)
+    ei.apply_valuation(allr, exclude_self=True)
+    med = {}
+    for us in (False, True):
+        v = [x for x in (_f(r.get("pe_trailing")) for r in allr if is_us(r) == us) if x is not None and x > 0]
+        med[us] = float(np.median(v)) if len(v) >= PE_PEERS_MIN else None
+    for r in rows:
+        r.update(_val_fields(r, med[is_us(r)]))
+    return rows
+
+
+def todo(r: dict, tier: str, z: str, g: dict, hold: list[str]) -> str:
+    """판단 옆에 적는 '할 일' 한 줄. (파는 기준 — RS 70 미만 — 은 보유 종목 탭이 알려 준다.)"""
+    if tier == CORE:
+        if r.get("val_hot"):                                     # 미장만 여기로 온다 (국장은 매수 보류)
+            return "매수 대상 · 🔴 거품 주의 → 비중 작게"
+        return "매수 대상 — 여러 종목에 나눠서"
+    if tier == RISK:
+        act = []
+        for b in hold:
+            if b.startswith("실적 발표"):
+                n = _f(r.get("days_to_earn"))
+                act.append(f"실적 발표({'곧' if n is None else f'D-{n:.0f}'}) 뒤 조건 유지되면 매수")
+            elif "희석" in b or "유상증자" in b:
+                act.append("증자·주식 수 증가 내용 확인 뒤 판단")
+            elif "영업현금흐름" in b:
+                act.append("영업현금흐름 적자 원인 확인 뒤 판단")
+            elif b.startswith("거래대금 부족"):
+                act.append("거래대금 적음 — 사더라도 소액만")
+            elif b.startswith("거품 주의"):
+                act.append("거품 주의 (다음 실적에서 이익이 따라오는지 확인)")
+            else:
+                act.append(b)
+        return "보류 — " + " · ".join(dict.fromkeys(act))
+    if tier == WATCH:
+        if z == "near":
+            return f"아직 아님 — RS {US_RS_MIN if is_us(r) else KR_RS_MIN} 이상 되면 매수 대상"
+        if z == "hot":
+            return f"아직 아님 — 과열(RS {KR_RS_MAX}↑), RS {KR_RS_MIN}~{KR_RS_MAX - 1} 로 내려오면 매수 대상"
+        if g["g_mixed"]:
+            return "아직 아님 — 다음 분기 실적이 다시 늘면 매수 대상"
+        return "실적 자료 없음 — 직접 확인 (성장이 맞으면 매수 대상)"
+    if r.get("fetch_failed") is True:
+        return "판정 불가 — 잠시 뒤 다시 스캔"
+    if z == "in":
+        return "매수 아님 — 주가는 강하지만 실적 성장 없음"
+    return "매수 아님 — 주가 강도(RS) 부족" + (" · 실적 성장도 없음" if g["g_ok"] is False else "")
+
+
 def judge(r: dict) -> dict:
-    """한 종목의 판정. 반환 dict 를 행에 update 한다."""
+    """한 종목의 판단. 반환 dict 를 행에 update 한다. (valuation 을 먼저 돌려 두면 국장 '거품 주의'가 매수 보류에 들어간다.)"""
     z, ztxt = rs_zone(r)
     g = growth(r)
     blk = stock_block(r)
-    out = {**g, "rs_state": z, "est_txt": est_text(r), "lk_block": blk}
+    hold = [x for x in blk.split("; ") if x]
+    if r.get("val_hot") and not is_us(r) and _s(r.get("val_block")):   # 검증: 국장은 뚜렷이 부진, 미장은 뚜렷한 차이 없음
+        hold.append(r["val_block"])
+    out = {**g, "rs_state": z, "est_txt": est_text(r), "lk_block": "; ".join(hold)}
     notes = []
     r10 = _f(r.get("ret_10d"))
     if r10 is not None and r10 >= HOT_10D:
@@ -206,8 +328,8 @@ def judge(r: dict) -> dict:
     if r.get("fetch_failed") is True:
         tier, why = NONE, "실적·전망치를 받지 못함 — 잠시 뒤 다시 스캔"
     elif z == "in" and g["g_ok"]:
-        tier = RISK if blk else CORE
-        why = f"{ztxt} + {g['g_txt']}" + (f" / ⛔ {blk}" if blk else "")
+        tier = RISK if hold else CORE
+        why = f"{ztxt} + {g['g_txt']}" + (f" / ⏸ {'; '.join(hold)}" if hold else "")
     elif z == "in" and g["g_ok"] is None:
         tier, why = WATCH, f"{ztxt} · 실적 자료 없음 — 직접 확인"
     elif z in ("near", "hot") and g["g_ok"]:
@@ -218,7 +340,9 @@ def judge(r: dict) -> dict:
         tier, why = NONE, f"{ztxt} 이지만 {g['g_txt']}"
     else:
         tier, why = NONE, ztxt + ("" if g["g_ok"] is None else " · " + ("실적 성장 충족" if g["g_ok"] else "실적 성장 미충족"))
-    out.update(tier=tier, tier_ord=ORDER[tier], why=why, notes=" · ".join(notes))
+    if r.get("val_hot") and is_us(r) and tier in (CORE, RISK):
+        notes.append("거품 주의(미장은 표시만 — 검증에서 뚜렷한 차이가 없었음)")
+    out.update(tier=tier, tier_ord=ORDER[tier], why=why, notes=" · ".join(notes), todo=todo(r, tier, z, g, hold))
     return out
 
 
@@ -274,12 +398,12 @@ def run(universe: list[dict], *, bench: dict | None = None, log=print, progress=
             r["a_yoy"], r["a_yoy_note"] = g, note
             r["ret_10d"] = _ret10(prices.get(r["ticker"]))
         # 국장 후보(RS 구간 + 실적 성장)만 희석 공시·수급을 더 받는다
-        todo = [r for r in rows if not is_us(r) and rs_zone(r)[0] in ("in", "near", "hot") and growth(r)["g_ok"]]
-        if todo:
+        kr_cand = [r for r in rows if not is_us(r) and rs_zone(r)[0] in ("in", "near", "hot") and growth(r)["g_ok"]]
+        if kr_cand:
             fn = stage2_fn or quality.stage2_kr
-            log(f"위험 점검: 국장 후보 {len(todo)}종목의 희석 공시·수급 조회 중...")
+            log(f"위험 점검: 국장 매수 대상 {len(kr_cand)}종목의 희석 공시·수급 조회 중...")
             with ThreadPoolExecutor(max_workers=4) as ex:
-                futs = {ex.submit(fn, r, today): r for r in todo}
+                futs = {ex.submit(fn, r, today): r for r in kr_cand}
                 for i, f in enumerate(as_completed(futs), 1):
                     try:
                         futs[f].update(f.result() or {})
@@ -289,11 +413,13 @@ def run(universe: list[dict], *, bench: dict | None = None, log=print, progress=
                         progress("공시·수급", i, len(futs))
     for r in rows:
         r.update(quality.assess(r, price_df=prices.get(r["ticker"]), market=None, today=today))   # 시장 국면은 판정에 안 쓴다
+    valuation(rows, None if peers is None or peers.empty else peers.to_dict("records"))
+    for r in rows:
         r.update(judge(r))
     df = sort_result(pd.DataFrame(rows))
     if not df.empty:
         c = df["tier"].value_counts()
-        log(f"주도주 판정: {CORE} {int(c.get(CORE, 0))} · {RISK} {int(c.get(RISK, 0))} · {WATCH} {int(c.get(WATCH, 0))} (전체 {len(df)}종목)")
+        log(f"매수 판단: {CORE} {int(c.get(CORE, 0))} · {RISK} {int(c.get(RISK, 0))} · {WATCH} {int(c.get(WATCH, 0))} (전체 {len(df)}종목)")
     return df, prices
 
 
@@ -349,7 +475,8 @@ def holdings_path():
 SNAP_COLS = ["ticker", "name", "market", "price", "rs", "rs_raw", "tier", "why", "g_ok", "g_basis", "q_growth", "q_eps_note",
              "a_yoy", "a_yoy_note", "fy1_eps", "fy2_eps", "fy1_eps_30d", "fy2_eps_30d", "fy1_rev30", "fy2_rev30",
              "fy1_up30", "fy1_down30", "analysts", "risk_keys", "lk_block", "rk_earn_date", "rk_shares_yoy", "rk_ocf", "rk_ni",
-             "avg_value", "ret_10d", "from_high", "above_50", "above_200", "sector", "industry", "est_src"]
+             "avg_value", "ret_10d", "from_high", "above_50", "above_200", "sector", "industry", "est_src",
+             "fair_value", "fair_pe", "fair_pe_basis", "pe_fy2", "fv_gap", "pe_trailing", "pe_rel", "val_hot", "val_state"]
 
 
 def save_snapshot(res: pd.DataFrame, when: dt.datetime | None = None):
@@ -364,7 +491,7 @@ def save_snapshot(res: pd.DataFrame, when: dt.datetime | None = None):
 
 
 def record_picks(res: pd.DataFrame, when: dt.datetime | None = None):
-    """⭐ 후보·⚠ 위험 확인 종목을 추적 목록에 추가 (선정일 가격 기준). 같은 날 다시 스캔하면 덮어쓴다."""
+    """🟢 매수·⏸ 매수 보류 종목을 추적 목록에 추가 (선정일 가격 기준). 같은 날 다시 스캔하면 덮어쓴다."""
     when = when or dt.datetime.now()
     if res is None or res.empty:
         return 0
@@ -382,7 +509,10 @@ def record_picks(res: pd.DataFrame, when: dt.datetime | None = None):
 
 def load_picks():
     path = os.path.join(data_dir(), "picks.csv")
-    return pd.read_csv(path) if os.path.exists(path) else pd.DataFrame()
+    df = pd.read_csv(path) if os.path.exists(path) else pd.DataFrame()
+    if not df.empty and "list" in df:
+        df["list"] = df["list"].replace(OLD_TIERS)             # 이전 판 이름(⭐ 주도주 후보 …) → 지금 이름
+    return df
 
 
 # ======================================================================
