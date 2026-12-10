@@ -142,7 +142,7 @@ def fetch_one(ticker: str, market: str):
     # 실제 분기 EPS 성장 (C 와 같은 기준: EPS 만, 흑자전환은 증가율로 보지 않음)
     if market != "US":
         k = krfin.fundamentals_kr(ticker[:6], flows=False)               # 수급(외국인·기관)은 이 전략에 안 씀
-        for f in ("q_growth", "q_eps_note", "q_growth_prev", "a_growth", "a_eps_note", "per_hist", "eps_last_fy"):
+        for f in ("q_growth", "q_eps_note", "q_growth_prev", "a_growth", "a_eps_note", "per_hist", "eps_last_fy", "eps_years"):
             rec[f] = k.get(f)
         rec["eps_src"] = "네이버"
     else:
@@ -159,6 +159,7 @@ def fetch_one(ticker: str, market: str):
                 # 과거 PER 계산용 (회계연도 말 날짜, 연간 EPS) — 주가는 스캔 때 받은 가격으로 맞춘다
                 rec["eps_hist"] = [(str(d)[:10], float(x)) for d, x in a.items()]
                 rec["eps_last_fy"] = vals[-1]
+                rec["eps_years"] = vals
         except Exception:  # noqa: BLE001
             pass
         rec["eps_src"] = "Yahoo"

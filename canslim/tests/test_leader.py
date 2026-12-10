@@ -292,3 +292,70 @@ def test_old_pick_labels_are_read_with_new_names(monkeypatch, tmp_path):
                   "list": ["⭐ 주도주 후보", "⚠ 후보 · 위험 확인"], "date": ["2026-12-09"] * 2}).to_csv(
         os.path.join(ld.data_dir(), "picks.csv"), index=False, encoding="utf-8-sig")
     assert list(ld.load_picks()["list"]) == [ld.CORE, ld.RISK]
+
+
+def _peak_rows(**kw):
+    # 같은 업종 6종목의 내년 이익 기준 PER 10 → 적정 PER 10. 대상 종목은 올해 EPS 20 → 내년 16 (-20%), 과거 4년 EPS 4·6·5·5
+    peers = [_vrow(f"P{k}", 100.0, 10.0, 8.0) for k in range(6)]
+    row = _vrow("REF", 100.0, 16.0, 5.0, fy1_eps=20.0, fy1_year_ago=5.0, eps_years=[4.0, 6.0, 5.0, 5.0], rs=93, q_growth=4.0,
+                risk_block="", fy1_analysts=18, fy2_analysts=18, **kw)
+    ld.valuation(peers + [row])
+    return row
+
+
+def test_expected_earnings_drop_is_a_hold_and_fair_value_uses_normal_earnings():
+    r = _peak_rows()
+    # 내년 전망대로면 적정가 160(= 16 × 10) → '쌈'. 그러나 평년 이익 = 중앙값(4,6,5,5,20,16) = 5.5 → 적정가 55 → 비쌈
+    assert r["fair_value"] == 160 and abs(r["fy2_chg"] + 0.2) < 1e-9 and r["peak_drop"] is True
+    assert r["eps_norm"] == 5.5 and r["fair_show"] == 55 and r["fair_basis"] == "평년 이익" and abs(r["fv_gap"] - (100 / 55 - 1)) < 1e-9
+    assert r["val_state"] == "peak" and r["val_txt"] == "❔ 이익 정점 의심 · 내년 EPS -20% 전망 · 평년 이익 기준 비쌈(적정가의 1.8배)"
+    j = ld.judge(r)
+    assert j["tier"] == ld.RISK and "내년 이익 감소 전망 — EPS 20.00 → 16.00 (-20%)" in j["lk_block"]
+    assert j["todo"] == "보류 — 이익 정점 가능 — 내년 EPS -20% 전망 (다음 실적·전망 확인)"
+    # 평년 이익은 내년 전망보다 높게 잡지 않는다 (과거가 더 좋았던 종목)
+    assert ld.normal_eps({"fy1_eps": 20.0, "fy2_eps": 16.0, "eps_years": [30.0, 40.0, 35.0, 25.0]}) == 16.0
+    # 과거 EPS 가 2년 미만이거나, 전망치와 기준(통화 등)이 달라 보이면 평년 이익을 내지 않는다 → 적정가 판단 보류 (매수 보류는 그대로)
+    assert ld.normal_eps({"fy1_eps": 20.0, "fy2_eps": 16.0, "eps_years": [5.0]}) is None
+    assert ld.normal_eps({"fy1_eps": 20.0, "fy2_eps": 16.0, "eps_years": [150.0, 160.0], "fy1_year_ago": 5.0}) is None
+    r = _peak_rows(eps_hist=[("2024-12-31", 150.0), ("2025-12-31", 160.0)])
+    r2 = dict(r, eps_years=None)
+    ld.valuation([_vrow(f"P{k}", 100.0, 10.0, 8.0) for k in range(6)] + [r2])
+    assert r2["fair_show"] is None and r2["val_txt"] == "❔ 이익 정점 의심 · 내년 EPS -20% 전망 · 적정가 판단 보류"
+    assert ld.judge(r2)["tier"] == ld.RISK
+    # 5% 안쪽의 감소는 그대로 (매수 · 내년 전망 기준 적정가)
+    ok = _vrow("OK", 100.0, 19.5, 5.0, fy1_eps=20.0, rs=93, q_growth=4.0, risk_block="")
+    ld.valuation([_vrow(f"P{k}", 100.0, 10.0, 8.0) for k in range(6)] + [ok])
+    assert ok["peak_drop"] is False and ok["fair_show"] == 195 and ok["fair_basis"] == "내년 전망" and ld.judge(ok)["tier"] == ld.CORE
+    # 내년 적자 전망
+    loss = _vrow("LOSS", 100.0, -2.0, 5.0, fy1_eps=20.0, rs=93, q_growth=4.0, risk_block="")
+    ld.valuation([_vrow(f"P{k}", 100.0, 10.0, 8.0) for k in range(6)] + [loss])
+    j = ld.judge(loss)
+    assert loss["val_txt"] == "❔ 이익 정점 의심 · 내년 적자 전망 · 적정가 판단 보류" and j["tier"] == ld.RISK
+    assert "적자 전환 전망 EPS 20.00 → -2.00" in j["lk_block"] and "내년 적자 전망" in j["todo"]
+    # 보유 종목: 🟡 주의로 알려 준다 (매도 기준은 RS 70 미만 그대로)
+    h = ld.check_holding({"ticker": "REF", "name": "REF", "market": "US", "buy_price": 90.0, "buy_date": "2026-11-02"},
+                         {**_peak_rows(), **ld.judge(_peak_rows())}, today=dt.date(2026, 12, 10))
+    assert h["status"] == hd.WATCH and "내년 이익 감소 전망" in h["alerts"] and "🔴" not in h["alerts"]
+
+
+def test_thin_next_year_coverage_or_cyclical_peak_only_withholds_the_label():
+    # 내년 전망을 낸 애널리스트가 올해의 절반 미만 → 두 전망의 기준이 다를 수 있다: 매수 보류로 내리지 않고 적정가만 판단 보류
+    r = _peak_rows()
+    thin = dict(r, fy1_analysts=54, fy2_analysts=20)
+    ld.valuation([_vrow(f"P{k}", 100.0, 10.0, 8.0) for k in range(6)] + [thin])
+    assert thin["peak_drop"] is False and thin["fair_show"] is None and thin["val_state"] == "peak"
+    assert thin["val_txt"] == "❔ 판단 보류 · 내년 EPS -20% 전망이나 근거 약함(애널리스트 올해 54명 · 내년 20명)"
+    assert ld.judge(thin)["tier"] == ld.CORE
+    few = dict(r, fy1_analysts=2, fy2_analysts=2)
+    ld.valuation([_vrow(f"P{k}", 100.0, 10.0, 8.0) for k in range(6)] + [few])
+    assert few["peak_drop"] is False and "내년 전망 애널리스트 2명" in few["val_txt"]
+    # 경기순환 업종의 이익률이 최고(위험 점검의 cyclical_peak)인데 싸 보임 → '쌈'이라고 하지 않는다. 판단은 그대로
+    cyc = _vrow("CYC", 60.0, 10.0, 8.0, fy1_eps=9.0, risk_keys="est_wide,cyclical_peak", rs=93, q_growth=1.0, risk_block="")
+    plain = _vrow("PLAIN", 60.0, 10.0, 8.0, fy1_eps=9.0, risk_keys="est_wide", rs=93, q_growth=1.0, risk_block="")
+    ld.valuation([_vrow(f"P{k}", 100.0, 10.0, 8.0) for k in range(6)] + [cyc, plain])
+    assert plain["val_state"] == "cheap" and cyc["val_state"] == "peak" and cyc["fair_show"] is None
+    assert "경기순환 업종" in cyc["val_txt"] and ld.judge(cyc)["tier"] == ld.CORE
+    # 경기순환 업종이어도 싸 보이지 않으면 평소대로
+    cyc2 = _vrow("CYC2", 100.0, 10.0, 8.0, fy1_eps=9.0, risk_keys="cyclical_peak")
+    ld.valuation([_vrow(f"P{k}", 100.0, 10.0, 8.0) for k in range(6)] + [cyc2])
+    assert cyc2["val_state"] == "fair"

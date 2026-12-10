@@ -6,6 +6,9 @@
   3. 매달 갈아타는 포트폴리오로 굴렸을 때 연 수익률·낙폭
   4. 같은 종목을 사고 파는 규칙만 바꿨을 때 (-7%/+20%, 그냥 보유, RS 70 미만 매도 …)
   5. 비싼 종목(최근 회계연도 이익 기준 PER 이 그 달 대상 중앙값의 몇 배인가)을 빼면 나아졌나   (국장 · 미장)
+  6. [사후 확인] 고른 뒤 1년 안에 실제로 이익이 꺾인 종목은 얼마나 부진했나   (국장 · 미장)
+     — '내년 이익 감소 전망 → 매수 보류'의 근거. 과거 전망치는 구할 수 없어, 전망이 맞았을 때의 차이만 볼 수 있다.
+  7. 경기순환 업종이라는 이유만으로 빼면 나았나   (미장 — 업종은 지금의 Yahoo 분류, 규칙에 맞았던 종목만 조회)
 
 미래 정보를 쓰지 않으려고 한 것
   · 대상 종목: '지금' 상위 종목이 아니라 '그 시점' 상위 종목 — 미장은 그 시점 50일 평균 거래대금 상위 500,
@@ -177,10 +180,10 @@ def us_growth(P, E):
     return [bucket(t, d) for t, d in zip(P["ticker"], P["date"])]
 
 
-def kr_growth(P):
-    """국장: 직전 회계연도 EPS 증가율 (Yahoo 연간 재무, 결산 후 95일 지난 것만 사용)."""
+def kr_annual(tickers):
+    """국장: 종목별 연간 EPS (Yahoo 연간 재무 — 최근 4년)."""
     eps = {}
-    for t in sorted(P["ticker"].unique()):
+    for t in sorted(tickers):
         try:
             a = ydata.statements(t)["a"]
         except Exception:  # noqa: BLE001
@@ -193,7 +196,11 @@ def kr_growth(P):
                 if len(s) >= 2:
                     eps[t] = s
                     break
+    return eps
 
+
+def kr_growth(P, eps):
+    """국장: 직전 회계연도 EPS 증가율 (결산 후 95일 지난 것만 사용)."""
     def bucket(t, d):
         s = eps.get(t)
         if s is None:
@@ -207,6 +214,85 @@ def kr_growth(P):
             return "감소" if g < 0 else "0~25%" if g < 0.25 else "25~100%" if g < 1 else "100%↑"
         return "흑자 전환" if prev <= 0 < cur else "적자"
     return [bucket(t, d) for t, d in zip(P["ticker"], P["date"])]
+
+
+LATER = ("계속 성장", "꺾임", "아직 모름")
+
+
+def us_later(P, E):
+    """[사후 확인 — 그 시점에는 알 수 없음] 9~15개월 뒤 처음 나온 공시에서 EPS 가 전년 같은 기간보다 줄었거나 적자였나."""
+    by = {t: g for t, g in E.groupby("ticker")}
+    out = []
+    for t, d in zip(P["ticker"], P["date"]):
+        e = by.get(t)
+        f = None if e is None else e[(e["filed"] > d + pd.Timedelta(days=270)) & (e["filed"] <= d + pd.Timedelta(days=460))]
+        if f is None or not len(f):
+            out.append(LATER[2])
+        else:
+            cur, prev = f["eps"].iloc[0], f["eps_prev"].iloc[0]
+            out.append(LATER[1] if cur < prev or cur <= 0 else LATER[0])
+    return out
+
+
+def kr_later(P, eps):
+    """[사후 확인] 그 시점에 알려진 회계연도의 '다음' 회계연도 EPS 가 줄었거나 적자였나."""
+    out = []
+    for t, d in zip(P["ticker"], P["date"]):
+        s = eps.get(t)
+        av = None if s is None else s[s.index + pd.Timedelta(days=95) <= d]
+        nx = None if av is None or not len(av) else s[s.index > av.index[-1]]
+        if nx is None or not len(nx) or (d - av.index[-1]).days > 480:
+            out.append(LATER[2])
+        else:
+            out.append(LATER[1] if nx.iloc[0] < av.iloc[-1] or nx.iloc[0] <= 0 else LATER[0])
+    return out
+
+
+def later_report(P, rule, name):
+    """규칙에 맞는 종목을 '그 뒤 실제로 이익이 꺾였나'로 나눠 본다 (P 에 later 열). 미리 알 수 없는 정보다 —
+    '내년 이익 감소 전망' 종목을 매수 보류로 두는 것이 전망이 맞았을 때 얼마나 의미가 있는지 보는 용도."""
+    L = P[rule(P)]
+    known = L[L["later"] != LATER[2]]
+    print(f"\n== {name} — [사후 확인] 그 뒤 1년 안에 실제로 이익이 꺾였나   (꺾인 비율 {(known['later'] == LATER[1]).mean():.0%} · 확인된 관측 {len(known)})")
+    for lab in LATER:
+        s3, s6 = L[(L["later"] == lab) & L["xf3m"].notna()], L[(L["later"] == lab) & L["xf6m"].notna()]
+        if len(s3) < 20:
+            continue
+        m = s3.groupby("date")["xf3m"].mean()
+        print(f"  {lab:>6s}: 관측 {len(s3):5d} · 3개월 대상 평균 대비 {s3['xf3m'].mean():+6.2%} · 6개월 {s6['xf6m'].mean():+6.2%}"
+              f" · 3개월 플러스 {(s3['f3m'] > 0).mean():.0%} · 이긴 달 {(m > 0).mean():.0%} · 3개월 -20%↓ {(s3['f3m'] < -0.2).mean():.0%}")
+    print("  포트폴리오 (매달 갈아탐, 비용 반영)")
+    sim(P, rule, "규칙 전부")
+    sim(P, lambda g: rule(g) & (g["later"] != LATER[1]), "  └ [사후] 이익이 꺾인 종목 제외")
+    sim(P, lambda g: rule(g) & (g["later"] == LATER[1]), "  └ [사후] 이익이 꺾인 종목만")
+
+
+def cyclical_report(P, rule, name):
+    """경기순환 업종(quality.CYCLICAL_*)이라는 이유만으로 빼면 나았나. 업종은 '지금'의 Yahoo 분류 — 규칙에 맞았던 종목만 조회."""
+    import quality
+    L = P[rule(P) & P["xf3m"].notna()]
+    sec = {}
+    for t in sorted(L["ticker"].unique()):
+        try:
+            i = ydata.info(t) or {}
+        except Exception:  # noqa: BLE001
+            i = {}
+        if i.get("sector"):
+            sec[t] = (i.get("sector"), i.get("industry"))
+    L = L[L["ticker"].isin(sec)].copy()
+    L["sector"] = [sec[t][0] for t in L["ticker"]]
+    L["cyc"] = [sec[t][0] in quality.CYCLICAL_SECTORS or sec[t][1] in quality.CYCLICAL_INDUSTRIES for t in L["ticker"]]
+    print(f"\n== {name} — 경기순환 업종 여부  [3개월 뒤]   (업종을 받은 종목 {len(sec)}개)")
+    for lab, s in (("경기순환 업종", L[L["cyc"]]), ("그 밖", L[~L["cyc"]]), ("  에너지", L[L["sector"] == "Energy"]),
+                   ("  소재", L[L["sector"] == "Basic Materials"]),
+                   ("  그 밖의 경기순환 산업", L[L["cyc"] & ~L["sector"].isin(("Energy", "Basic Materials"))])):
+        if len(s) >= 20:
+            m = s.groupby("date")["xf3m"].mean()
+            s6 = s[s["xf6m"].notna()]
+            print(f"  {lab:>14s}: 관측 {len(s):5d} · 대상 평균 대비 {s['xf3m'].mean():+6.2%} · 6개월 {s6['xf6m'].mean():+6.2%}"
+                  f" · 플러스 {(s['f3m'] > 0).mean():.0%} · 이긴 달 {(m > 0).mean():.0%} · -20%↓ {(s['f3m'] < -0.2).mean():.0%}")
+    print("  연도별 (경기순환 / 그 밖): " + " · ".join(
+        f"{y}: {x[x['cyc']]['xf3m'].mean():+.1%} / {x[~x['cyc']]['xf3m'].mean():+.1%}" for y, x in L.groupby(L["date"].dt.year)))
 
 
 def us_per(P, A, close):
@@ -450,6 +536,9 @@ def main():
     exits(PU, rsu, fu, lambda t: bench.get("US"), "미장 RS 90↑")
     PU["pe"] = us_per(PU, A, fu[0])
     value_report(PU, lambda g: (g["rs"] >= 90) & g["c"], "미장 RS 90↑ + 실적 성장")
+    PU["later"] = us_later(PU, E)
+    later_report(PU, lambda g: (g["rs"] >= 90) & g["c"], "미장 RS 90↑ + 실적 성장")
+    cyclical_report(PU, lambda g: (g["rs"] >= 90) & g["c"], "미장 RS 90↑ + 실적 성장")
 
     # ---- 국장: 그 시점 추정 시가총액 상위 300
     caps = kr_caps()
@@ -461,7 +550,8 @@ def main():
         cap_t = capnow * fk[0].iloc[i] / lastpx
         return cap_t[raw.notna() & cap_t.notna() & (val >= KR_MIN_VALUE)].nlargest(KR_TOP).index
     PK, rsk = build(fk[0], fk[4], pick_kr, ok_of(lambda t: caps[t][1]))
-    PK["ab"] = kr_growth(PK)
+    keps = kr_annual(PK["ticker"].unique())
+    PK["ab"] = kr_growth(PK, keps)
     PK["c"] = PK["ab"].isin(KR_GOOD)
     start = PK[PK["ab"] != "자료 없음"]["date"].min()
     print(f"\n################ 국장 — 그 시점 추정 시가총액 상위 {KR_TOP} · {PK['date'].min().date()} ~ {PK['date'].max().date()}")
@@ -488,6 +578,8 @@ def main():
     G = PK[PK["date"] >= start].copy()
     G["pe"] = kr_per(G, capnow, fk[0], lastpx)
     value_report(G, lambda g: (g["rs"] >= 80) & (g["rs"] < 95) & g["c"], "국장 RS 80~94 + 실적 성장")
+    G["later"] = kr_later(G, keps)
+    later_report(G, lambda g: (g["rs"] >= 80) & (g["rs"] < 95) & g["c"], "국장 RS 80~94 + 실적 성장")
     print(f"\n끝 ({time.time() - t0:.0f}s)")
 
 

@@ -2,12 +2,14 @@
 
 규칙 (검증: leader_bt.py · 문서: LEADERS.md)
   고르기   미장 RS 90↑ / 국장 RS 80~94  그리고  분기 EPS 전년 대비 +25%↑ 또는 흑자 전환
-  판단     🟢 매수 · ⏸ 매수 보류(실적 발표 임박·희석·현금흐름·거래대금 / 국장은 거품 주의도) · 👀 관찰 · ✖ 매수 아님
+  판단     🟢 매수 · ⏸ 매수 보류(실적 발표 임박·희석·현금흐름·거래대금·내년 이익 감소 전망 / 국장은 거품 주의도) · 👀 관찰 · ✖ 매수 아님
   사는 때  돌파를 기다리지 않는다. 실적 발표 7일 이내만 '발표 뒤 매수'
   파는 때  RS 가 70 아래로 내려가면 매도 검토. 고정 익절(+20%)·좁은 손절(-7%)은 쓰지 않는다
   적정가   내년 EPS 전망 × 같은 업종 다른 종목들의 PER 중앙값 — 표시만 한다(과거 전망치가 없어 검증 불가)
   거품     최근 회계연도 이익 기준 PER 이 같은 시장 중앙값의 2.5배↑ → 🔴 거품 주의. 검증에서 국장은 뚜렷이 부진해 매수 보류,
            미장은 뚜렷한 차이가 없어 표시만 한다
+  이익 정점 애널리스트의 내년 EPS 전망이 올해보다 5% 넘게 낮으면 ❔ 이익 정점 의심 → 매수 보류, 적정가는 평년 이익 기준으로 다시 계산.
+           (과거 전망치가 없어 이 기준은 검증하지 못했다. 실제로 이익이 꺾인 종목이 부진했다는 것만 사후 확인 — leader_bt.py 6번)
 
 왜 이렇게 했나 — 4년치 가격(국장 전 종목 + 미장 S&P 1500)과 미국 공시 실적 3만 건으로 확인한 것
   · RS 만 높고 실적 성장이 없는 종목은 부진했고, 둘이 같이 있을 때만 차이가 났다 (두 시장 공통)
@@ -44,6 +46,10 @@ HOT_10D = 0.20                # 최근 10거래일 +20% 넘게 급등 → 표시
 VAL_CHEAP, VAL_RICH, VAL_VERY = 0.80, 1.25, 2.0   # 현재가 ÷ 적정가 — 쌈 / 비쌈 / 많이 비쌈 (표시 기준. 과거 전망치가 없어 검증하지 못했다)
 PE_HOT = 2.5                  # 최근 회계연도 이익 기준 PER 이 같은 시장 중앙값의 2.5배↑ → 거품 주의 (검증: 국장은 매수 보류)
 PE_PEERS_MIN = 30             # 그 중앙값을 낼 최소 종목 수
+PEAK_DROP = 0.05              # 내년 EPS 전망이 올해 전망보다 5% 넘게 낮음 → 이익 정점 의심 → 매수 보류
+#                               (과거 전망치가 없어 이 기준 자체는 검증하지 못했다. '실제로 이익이 꺾인 종목'이 부진했다는 것만 사후 확인)
+PEAK_MIN_ANALYSTS, PEAK_COVER = 3, 0.5   # 내년 전망을 낸 애널리스트가 3명 미만이거나 올해의 절반 미만이면 두 전망의 기준이 다를 수 있다 → 표시만
+NORM_MIN_YEARS = 2            # 평년 이익(최근 실제 EPS 와 올해·내년 전망의 중앙값)을 낼 최소 실제 연도 수
 CORE, RISK, WATCH, NONE = "🟢 매수", "⏸ 매수 보류", "👀 관찰", "✖ 매수 아님"
 ORDER = {CORE: 0, RISK: 1, WATCH: 2, NONE: 3}
 OLD_TIERS = {"⭐ 주도주 후보": CORE, "⚠ 후보 · 위험 확인": RISK}   # 이전 판 이름으로 기록된 추적 목록을 읽을 때
@@ -91,6 +97,23 @@ EVIDENCE = """[검증 요약] 매달 조건에 맞는 종목을 같은 금액씩
  · 싸다고 더 좋지도 않았습니다 (미장은 '싼 편'이 가장 부진).
  · 적정가(내년 EPS 전망 × 같은 업종 다른 종목들의 PER 중앙값)는 과거 전망치가 없어 검증하지 못했습니다 → 판단에 쓰지 않고 표시만 합니다.
  · 국장 결과는 2년 반 한 구간, '매우 비쌈' 244건입니다. 기존 조건을 정한 뒤 같은 자료로 한 번 더 걸러 본 것이라 우연일 가능성이 더 큽니다.
+
+[❔ 이익 정점 의심 — 내년 이익 감소 전망 종목을 ⏸ 매수 보류로 두는 근거]
+ 과거의 애널리스트 전망치는 구할 수 없어 '내년 감익이 전망됐던 종목'을 직접 검증하지는 못했습니다. 대신 🟢 매수 조건에 맞았던 종목을
+ '그 뒤 1년 안에 실제로 이익이 꺾였나'로 나눠 봤습니다 (사후 확인 — 그 시점에는 알 수 없는 정보. 성과는 대상 평균 대비).
+                                        미장 RS 90↑ + 실적 성장                        국장 RS 80~94 + 실적 성장
+                                        3개월 뒤  6개월 뒤  3개월 플러스  -20%↓ 급락     3개월 뒤  6개월 뒤  3개월 플러스  -20%↓ 급락
+   이익이 계속 늘어난 종목                 +9.7%    +22.4%      63%          9%          +14.3%    +27.7%      66%         14%
+   이익이 꺾인 종목 (4개 중 1개)           +1.4%    +10.3%      49%         16%           +6.2%     +4.0%      55%         16%
+   포트폴리오  꺾인 종목만 따로            연 +21%                                       연 +47%
+               꺾인 종목을 뺀 나머지       연 +41%   (합친 조건 전부 +36%)                연 +51%   (합친 조건 전부 +42%)
+ → 미장: 이익이 실제로 꺾인 종목은 뚜렷이 부진했습니다.  국장: 종목별 성과는 낮았지만 포트폴리오로는 차이가 작았습니다(2025년 급등장).
+ → 그래서 애널리스트가 내년 EPS 를 올해보다 5% 넘게 낮게 보는 종목은 ⏸ 매수 보류로 둡니다. 다만 '그 전망이 맞는지'는 검증하지 못했습니다.
+   전망이 틀리면 좋은 종목을 놓칩니다 — 스냅샷에 기록해 두고 나중에 확인합니다.
+ · 경기순환 업종이라는 이유만으로 빼면 오히려 손해였습니다 (미장 3개월 뒤: 경기순환 +8.5% · 그 밖 +5.9% — 반도체 등이 강했음) → 업종만으로는 보류하지 않습니다.
+   그 안에서 에너지 업종은 55건 중 33%만 플러스(-5.4%)였지만 표본이 작아 판단에는 쓰지 않습니다.
+ · 이익 정점이 의심되면 '쌈'이라고 표시하지 않습니다. 내년 감익 전망 종목의 적정가는 평년 이익(최근 4년 실제 EPS 와 올해·내년 전망의 중앙값)으로
+   다시 계산합니다 — 검증하지 못한 참고값입니다.
 
 [꼭 알아야 할 것]
  · 🟢 매수는 '과거에 통했던 조건을 지금 충족한다'는 뜻이지 오른다는 보장이 아닙니다.
@@ -221,27 +244,111 @@ def est_text(r: dict) -> str:
     return t
 
 
+def fy2_change(r: dict):
+    """내년 EPS 전망이 올해 전망보다 얼마나 높은가(낮으면 음수). 올해가 흑자 전망일 때만."""
+    e1, e2 = _f(r.get("fy1_eps")), _f(r.get("fy2_eps"))
+    if e1 is None or e2 is None or e1 <= 0:
+        return None
+    return e2 / e1 - 1
+
+
+def fy2_thin(r: dict) -> str:
+    """내년 전망을 올해 전망과 견주기 어려운 이유(없으면 빈 문자열) — 애널리스트 수가 너무 적거나 크게 다를 때.
+    (예: 올해 54명 · 내년 20명이면 조정 EPS 와 회계 기준 EPS 가 섞여 내년이 반 토막으로 보이기도 한다.)"""
+    n1, n2 = _f(r.get("fy1_analysts")), _f(r.get("fy2_analysts"))
+    if n2 is not None and n2 < PEAK_MIN_ANALYSTS:
+        return f"내년 전망 애널리스트 {n2:.0f}명"
+    if n1 and n2 is not None and n2 < n1 * PEAK_COVER:
+        return f"애널리스트 올해 {n1:.0f}명 · 내년 {n2:.0f}명"
+    return ""
+
+
+def _eps_years(r: dict) -> list[float]:
+    v = r.get("eps_years")
+    if not isinstance(v, (list, tuple)):
+        h = r.get("eps_hist")
+        v = [x[1] for x in h] if isinstance(h, (list, tuple)) else []
+    return [x for x in (_f(y) for y in v) if x is not None]
+
+
+def normal_eps(r: dict):
+    """평년 이익 — 최근 실제 연간 EPS(최대 4년)와 올해·내년 전망의 중앙값. 내년 전망보다 높게는 잡지 않는다.
+    실제 EPS 와 전망치의 기준(통화 등)이 달라 보이면(직전 연도 값이 2배 넘게 차이) 계산하지 않는다."""
+    e1, e2 = _f(r.get("fy1_eps")), _f(r.get("fy2_eps"))
+    hist = _eps_years(r)[-4:]
+    if len(hist) < NORM_MIN_YEARS or e2 is None or e2 <= 0:
+        return None
+    ya = _f(r.get("fy1_year_ago"))
+    if ya is not None and ya > 0 and hist[-1] > 0 and not 0.5 <= hist[-1] / ya <= 2.0:
+        return None
+    n = min(float(np.median(hist + [x for x in (e1, e2) if x is not None])), e2)
+    return n if n > 0 else None
+
+
+def _level(ratio: float) -> str:
+    """현재가 ÷ 적정가 → 짧은 말."""
+    if ratio >= VAL_RICH:
+        return f"{'많이 ' if ratio >= VAL_VERY else ''}비쌈(적정가의 {ratio:.1f}배)"
+    if ratio <= VAL_CHEAP:
+        return f"쌈({1 - ratio:.0%} 낮음)"
+    return "적정가 근처"
+
+
+def _eps_txt(v: float) -> str:
+    return f"{v:,.0f}" if abs(v) >= 1000 else f"{v:,.2f}"
+
+
 def _val_fields(r: dict, med) -> dict:
-    """한 종목의 적정가 대비 수준과 거품 판단 (apply_valuation 이 붙인 값 + 같은 시장 PER 중앙값 med)."""
+    """한 종목의 적정가 대비 수준과 거품 판단 (apply_valuation 이 붙인 값 + 같은 시장 PER 중앙값 med).
+    이익 정점이 의심되면 '쌈'이라고 하지 않는다:
+      내년 EPS 전망이 올해보다 PEAK_DROP 넘게 낮음 → 적정가를 평년 이익 기준으로 다시 계산 (매수 보류 사유)
+      자기 PER 이 업종의 40% 미만 · 경기순환 업종의 이익률이 최고인데 싸 보임 → 적정가 판단 보류 (표시만)"""
     price, fair = _f(r.get("price")), _f(r.get("fair_value"))
     own, fpe, pe_t = _f(r.get("pe_fy2")), _f(r.get("fair_pe")), _f(r.get("pe_trailing"))
+    e1, e2 = _f(r.get("fy1_eps")), _f(r.get("fy2_eps"))
     mk = "미장" if is_us(r) else "국장"
     rel = pe_t / med if pe_t is not None and pe_t > 0 and med else None
     hot = rel is not None and rel >= PE_HOT
-    peak = fair is not None and bool(r.get("pe_anomaly"))        # 자기 PER 이 업종의 40% 미만 → 이익 정점·일회성 의심
-    ratio = price / fair if price and fair and fair > 0 and not peak else None
-    out = {"pe_rel": rel, "val_hot": bool(hot), "fair_show": None if ratio is None else fair,
-           "fv_gap": None if ratio is None else ratio - 1, "val_block": ""}
+    ratio0 = price / fair if price and fair and fair > 0 else None       # 내년 전망 기준
+    chg = fy2_change(r)
+    thin = fy2_thin(r) if chg is not None and chg <= -PEAK_DROP else ""  # 줄어든 것처럼 보이지만 두 전망의 기준이 다를 수 있음
+    drop = chg is not None and chg <= -PEAK_DROP and not thin
+    low = fair is not None and bool(r.get("pe_anomaly"))                 # 자기 PER 이 업종의 40% 미만
+    cyc = "cyclical_peak" in (_s(r.get("risk_keys")) or "").split(",") and ratio0 is not None and ratio0 <= VAL_CHEAP
+    norm = normal_eps(r) if drop and fpe and not r.get("fx_mismatch") else None
+    fair_n = norm * fpe if norm else None
+    if drop:
+        ratio, shown, basis = (price / fair_n if price and fair_n else None), fair_n, "평년 이익"
+        why = "내년 적자 전망" if e2 <= 0 else f"내년 EPS {chg:+.0%} 전망"
+    elif thin or low or cyc:
+        ratio, shown, basis, why = None, None, "", ""
+    else:
+        ratio, shown, basis, why = ratio0, fair, "내년 전망", ""
+    if ratio is None:
+        shown, basis = None, ""
+    out = {"pe_rel": rel, "val_hot": bool(hot), "fair_show": shown, "fv_gap": None if ratio is None else ratio - 1,
+           "val_block": "", "fy2_chg": chg, "peak_drop": bool(drop), "peak_block": "", "eps_norm": norm, "fair_basis": basis}
+    if drop:
+        out["peak_block"] = ("내년 이익 감소 전망 — " + ("적자 전환 전망 " if e2 <= 0 else "")
+                             + f"EPS {_eps_txt(e1)} → {_eps_txt(e2)}" + ("" if e2 <= 0 else f" ({chg:+.0%})"))
     if hot:                                                      # 이미 번 이익 기준 (적정가는 내년 전망 기준이라 서로 다를 수 있다)
         out["val_state"] = "bubble"
         out["val_txt"] = (f"🔴 거품 주의 · PER {pe_t:.0f}배 ({mk} 중앙값의 {rel:.1f}배)"
-                          + (" · 내년 전망대로면 비싸지 않음" if ratio is not None and ratio < VAL_RICH else ""))
+                          + (f" · {why}" if drop else " · 내년 전망대로면 비싸지 않음" if ratio is not None and ratio < VAL_RICH else ""))
         out["val_block"] = f"거품 주의 — 최근 연도 이익 기준 PER {pe_t:.0f}배({mk} 중앙값의 {rel:.1f}배)"
-    elif peak:
+    elif drop:
+        out["val_state"] = "peak"
+        out["val_txt"] = f"❔ 이익 정점 의심 · {why} · " + ("적정가 판단 보류" if ratio is None else f"평년 이익 기준 {_level(ratio)}")
+    elif thin:
+        out["val_state"] = "peak"
+        out["val_txt"] = f"❔ 판단 보류 · 내년 EPS {chg:+.0%} 전망이나 근거 약함({thin})"
+    elif low:
         out["val_state"] = "peak"
         out["val_txt"] = f"❔ 판단 보류 · 이익 정점·일회성 의심 (내년 이익 기준 PER {own:.1f}배 · 업종 {fpe:.1f}배)"
+    elif cyc:
+        out["val_state"] = "peak"
+        out["val_txt"] = "❔ 판단 보류 · 싸 보이지만 경기순환 업종 이익률이 최고 — 이익 정점 가능"
     elif ratio is None:
-        e2 = _f(r.get("fy2_eps"))
         why = ("주가·전망치 통화 다름" if r.get("fx_mismatch") else "내년 EPS 전망 없음" if e2 is None
                else "내년 적자 전망" if e2 <= 0 else "비교할 종목 부족")
         out["val_state"], out["val_txt"] = "na", f"계산 불가 · {why}"
@@ -257,6 +364,7 @@ def _val_fields(r: dict, med) -> dict:
 def valuation(rows: list[dict], ctx: list[dict] | None = None):
     """적정가와 거품 판단을 rows 에 붙인다. ctx = 비교 대상으로만 쓰는 종목(한 종목만 조회할 때의 기존 스캔 결과).
       적정가   = 내년 EPS 전망 × 같은 업종(없으면 섹터·시장) '다른' 종목들의 내년 EPS 기준 PER 중앙값   — 표시만
+                 (내년 이익이 줄 것으로 전망되면 내년 EPS 대신 평년 이익 — normal_eps — 을 쓴다. quality.assess 뒤에 부를 것)
       거품 주의 = 최근 회계연도 이익 기준 PER 이 같은 시장 중앙값의 PE_HOT 배 이상                         — 검증한 기준"""
     own = {r.get("ticker") for r in rows}
     allr = rows + [c for c in (ctx or []) if c.get("ticker") not in own]
@@ -292,6 +400,9 @@ def todo(r: dict, tier: str, z: str, g: dict, hold: list[str]) -> str:
                 act.append("거래대금 적음 — 사더라도 소액만")
             elif b.startswith("거품 주의"):
                 act.append("거품 주의 (다음 실적에서 이익이 따라오는지 확인)")
+            elif b.startswith("내년 이익 감소 전망"):
+                c = _f(r.get("fy2_chg"))
+                act.append("이익 정점 가능 — 내년 " + ("적자 전망" if c is None or c <= -1 else f"EPS {c:+.0%} 전망") + " (다음 실적·전망 확인)")
             else:
                 act.append(b)
         return "보류 — " + " · ".join(dict.fromkeys(act))
@@ -318,6 +429,8 @@ def judge(r: dict) -> dict:
     hold = [x for x in blk.split("; ") if x]
     if r.get("val_hot") and not is_us(r) and _s(r.get("val_block")):   # 검증: 국장은 뚜렷이 부진, 미장은 뚜렷한 차이 없음
         hold.append(r["val_block"])
+    if r.get("peak_drop") is True and _s(r.get("peak_block")):         # 애널리스트가 내년 이익 감소를 전망 → 이익 정점 의심
+        hold.append(r["peak_block"])
     out = {**g, "rs_state": z, "est_txt": est_text(r), "lk_block": "; ".join(hold)}
     notes = []
     r10 = _f(r.get("ret_10d"))
@@ -476,7 +589,8 @@ SNAP_COLS = ["ticker", "name", "market", "price", "rs", "rs_raw", "tier", "why",
              "a_yoy", "a_yoy_note", "fy1_eps", "fy2_eps", "fy1_eps_30d", "fy2_eps_30d", "fy1_rev30", "fy2_rev30",
              "fy1_up30", "fy1_down30", "analysts", "risk_keys", "lk_block", "rk_earn_date", "rk_shares_yoy", "rk_ocf", "rk_ni",
              "avg_value", "ret_10d", "from_high", "above_50", "above_200", "sector", "industry", "est_src",
-             "fair_value", "fair_pe", "fair_pe_basis", "pe_fy2", "fv_gap", "pe_trailing", "pe_rel", "val_hot", "val_state"]
+             "fair_value", "fair_pe", "fair_pe_basis", "pe_fy2", "fv_gap", "pe_trailing", "pe_rel", "val_hot", "val_state",
+             "fair_show", "fair_basis", "eps_norm", "fy2_chg", "peak_drop"]
 
 
 def save_snapshot(res: pd.DataFrame, when: dt.datetime | None = None):
@@ -547,6 +661,8 @@ def check_holding(h: dict, r: dict | None, price_df=None, today: dt.date | None 
         yellow.append(f"매수가 대비 {row['pnl']:+.0%} — 손실이 큼(-{LOSS_WARN:.0%} 이상), 비중 점검")
     if est_text(r).startswith("▼"):
         yellow.append("애널리스트 전망치 하향 중")
+    if r.get("peak_drop") is True and _s(r.get("peak_block")):
+        yellow.append(r["peak_block"] + " · 이익 정점 가능")
     blk = stock_block(r)
     rest = [x for x in blk.split("; ") if x and not x.startswith("실적 발표")]
     if rest:
