@@ -118,16 +118,17 @@ class session:
         return False
 
 
-def memo(ns: str, key: str, fetch, ttl, *, keep=None):
+def memo(ns: str, key: str, fetch, ttl, *, keep=None, stale=None):
     """저장분이 유효하면 그것을, 아니면 fetch() 결과를 저장하고 반환.
-    ttl: 초(숫자) 또는 ttl(값) → 초 를 돌려주는 함수. keep(값) 이 False 면 저장하지 않음(빈 응답 등)."""
+    ttl: 초(숫자) 또는 ttl(값) → 초 를 돌려주는 함수. keep(값) 이 False 면 저장하지 않음(빈 응답 등).
+    stale(값, 저장 시각) 이 True 면 유효기한이 남았어도 다시 받는다 (불완전하게 저장된 값 교체용)."""
     sess = _session
     sk = (ns, str(key))
     if sess is not None and sk in sess:
         _count(ns, True)
         return sess[sk]
     got = load(ns, key)
-    if got is not None and time.time() < got[2]:
+    if got is not None and time.time() < got[2] and not (stale is not None and stale(got[0], got[1])):
         _count(ns, True)
         if sess is not None:
             sess[sk] = got[0]

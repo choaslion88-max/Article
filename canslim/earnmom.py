@@ -74,7 +74,6 @@ def _ts_date(x):
 def fetch_one(ticker: str, market: str):
     """한 종목의 전망치·서프라이즈·밸류·재무·실적성장. 실패하면 {'error': ...}."""
     import krfin
-    import screener
     rec = {"ticker": ticker}
     try:
         lz, tv, eh, info = _yahoo_frames(ticker)
@@ -147,13 +146,17 @@ def fetch_one(ticker: str, market: str):
         rec["eps_src"] = "네이버"
     else:
         try:
-            q = screener._stmt_row(ydata.q_income(ticker, lz), screener.EPS_KEYS)
-            if q is not None and len(q) >= 5:
-                rec["q_growth"], rec["q_eps_note"] = krfin.growth_note(float(q.iloc[-1]), float(q.iloc[-5]))
-            if q is not None and len(q) >= 6:
-                rec["q_growth_prev"] = krfin.growth_note(float(q.iloc[-2]), float(q.iloc[-6]))[0]
-            a = screener._stmt_row(ydata.a_income(ticker, lz), screener.EPS_KEYS)
+            # EPS 항목이 없거나 최근 분기만 빠져 있으면 순이익 ÷ 주식 수로 계산한 값 (ydata.eps_series)
+            q, q_src = ydata.eps_series(ydata.q_income(ticker, lz))
+            pair, prev = ydata.yoy_pair(q, 1), ydata.yoy_pair(q, 2)
+            if pair:
+                rec["q_growth"], rec["q_eps_note"] = krfin.growth_note(*pair)
+                rec["q_eps_src"], rec["q_eps_end"] = q_src, str(q.index[-1])[:10]
+            if prev:
+                rec["q_growth_prev"] = krfin.growth_note(*prev)[0]
+            a, a_src = ydata.eps_series(ydata.a_income(ticker, lz))
             if a is not None:
+                rec["a_eps_src"] = a_src
                 vals = [float(x) for x in a.values]
                 rec["a_growth"], rec["a_eps_note"] = krfin.annual_growth(vals), krfin.annual_note(vals)
                 # 과거 PER 계산용 (회계연도 말 날짜, 연간 EPS) — 주가는 스캔 때 받은 가격으로 맞춘다

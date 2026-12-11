@@ -19,6 +19,9 @@
   · 애널리스트 전망치 상향은 과거 검증을 할 수 없었다 → 표시만 하고 기록을 쌓는다
 
 데이터는 실적 모멘텀 엔진(earnmom)의 조회·저장을 그대로 쓴다 (같은 날 실적 스크리너를 돌렸으면 다시 받지 않는다).
+  · Yahoo 가 EPS 항목을 비워 보내면 순이익 ÷ 주식 수로 계산한 EPS 를 쓴다 (ydata.eps_series — '·계산' 표시)
+  · 🟢 매수의 '할 일' 끝 '⚠ 사기 전 확인' 은 판단을 바꾸지 않는 표시다 (cautions)
+  · 추적은 '처음 뽑힌 날' 기준으로 5·20·60거래일 수익률과 최대 낙폭을 묶음별로 본다 (track)
 """
 from __future__ import annotations
 
@@ -31,6 +34,7 @@ import pandas as pd
 
 import datacache
 import earnmom as em
+from ydata import EPS_DERIVED
 import holdings
 import inflection as ei
 import quality
@@ -235,6 +239,9 @@ def growth(r: dict) -> dict:
     a_ok = (a is not None and a >= GROWTH_MIN and an != "적자전환") or an == "흑자전환"
     q_txt = "-" if not q_known else (qn if q is None else _pct(q) + (f"({qn})" if qn else ""))
     a_txt = "-" if not a_known else (an if a is None else _pct(a) + (f"({an})" if an else ""))
+    derived = q_known and _s(r.get("q_eps_src")) == EPS_DERIVED       # Yahoo 에 EPS 항목이 없어 순이익 ÷ 주식 수로 계산한 값
+    if derived:
+        q_txt += " ·계산"
     q_drop = bool((q is not None and q < 0) or qn in ("적자전환", "적자지속"))     # 최근 분기가 감익·적자
     mixed = False
     if is_us(r):
@@ -253,9 +260,11 @@ def growth(r: dict) -> dict:
         txt = f"직전 연도는 성장({a_txt})했지만 최근 분기 EPS {q_txt} — 실적이 꺾이는 중일 수 있음"
     else:
         txt = f"실적 성장 미충족 — 분기 EPS {q_txt} · 직전 연도 {a_txt} (기준 +{GROWTH_MIN:.0%}↑·흑자 전환)"
+    if derived and ok is not None:
+        txt += " (분기 EPS = 순이익 ÷ 주식 수로 계산 — Yahoo 에 EPS 항목 없음)"
     short = f"분기 EPS {q_txt}" if q_known else (f"직전 연도 EPS {a_txt} (분기 자료 없음)" if a_known else "실적 자료 없음")
     return {"g_ok": ok, "g_txt": txt, "g_basis": basis, "q_ok": bool(q_ok), "a_ok": bool(a_ok), "q_txt": q_txt, "a_txt": a_txt,
-            "q_drop": q_drop, "g_mixed": mixed, "g_short": short}
+            "q_drop": q_drop, "g_mixed": mixed, "g_short": short, "eps_derived": bool(derived)}
 
 
 def stock_block(r: dict) -> str:
@@ -264,6 +273,42 @@ def stock_block(r: dict) -> str:
     if not isinstance(v, str) or not v:
         return ""
     return "; ".join(p for p in v.split("; ") if not p.startswith("시장 "))
+
+
+HOLD_CATS = (                      # 매수 보류 사유 → 추적 탭에서 묶어 보는 이름 (앞에서부터 맞는 것)
+    (lambda b: b.startswith("실적 발표"), "실적 발표 임박"),
+    (lambda b: "희석" in b or "유상증자" in b, "희석(증자·주식 수)"),
+    (lambda b: "영업현금흐름" in b, "영업현금흐름 적자"),
+    (lambda b: b.startswith("거래대금 부족"), "거래대금 부족"),
+    (lambda b: b.startswith("거품 주의"), "거품 주의(국장)"),
+    (lambda b: b.startswith("매출 감소"), "매출 감소(국장)"),
+    (lambda b: b.startswith("영업적자"), "영업적자(국장)"),
+    (lambda b: b.startswith("내년 이익 감소 전망"), "내년 이익 감소 전망"),
+)
+CAUTION_MAX = 3
+
+
+def hold_cats(hold: list[str]) -> list[str]:
+    out = []
+    for b in hold:
+        out.append(next((name for test, name in HOLD_CATS if test(b)), "기타"))
+    return list(dict.fromkeys(out))
+
+
+def cautions(r: dict) -> list[str]:
+    """🟢 매수 옆에 함께 적는 '확인할 것' — 위험 점검의 주의(△) 가운데 주식 수가 늘 수 있는 사유와, 점검하지 못한 항목.
+    판단은 바꾸지 않는다: 국장은 CB·BW·주식 수 증가가 이후 수익에 미친 영향을 검증하지 못했고(공시 이력 없음),
+    미장은 주식 수 +5~10% 종목이 오히려 좋았다. 추적 탭이 이 표시가 붙은 종목을 따로 묶어 기록한다."""
+    out = []
+    w = r.get("risk_warn")
+    for part in (w.split("; ") if isinstance(w, str) and w else []):
+        if "잠재 희석" in part:                                   # 전환사채·신주인수권부사채 발행 결정(날짜) — 잠재 희석
+            out.append(part.split(" — ")[0])
+        elif part.startswith("주식 수 "):                         # 주식 수 +7%(1년) …
+            out.append(part.split(" — ")[0])
+    if _f(r.get("fy1_eps")) is None and _f(r.get("fy2_eps")) is None:
+        out.append("애널리스트 전망 없음(이익 정점·적정가 점검 못 함)")
+    return out[:CAUTION_MAX]
 
 
 def _rev_pct(g: float, edge: bool = True) -> str:
@@ -413,7 +458,8 @@ def _val_fields(r: dict, med) -> dict:
         out["val_txt"] = f"❔ 판단 보류 · 내년 EPS {chg:+.0%} 전망이나 근거 약함({thin})"
     elif low:
         out["val_state"] = "peak"
-        out["val_txt"] = f"❔ 판단 보류 · 이익 정점·일회성 의심 (내년 이익 기준 PER {own:.1f}배 · 업종 {fpe:.1f}배)"
+        out["val_txt"] = (f"❔ 적정가 보류 · 자기 PER {own:.1f}배가 업종 {fpe:.1f}배보다 크게 낮아 업종 PER 을 그대로 곱하기 어려움 "
+                          "(지주사·일회성 이익·이익 정점이면 이렇게 나옴 — 위험 신호는 아님)")
     elif cyc:
         out["val_state"] = "peak"
         out["val_txt"] = "❔ 판단 보류 · 싸 보이지만 경기순환 업종 이익률이 최고 — 이익 정점 가능"
@@ -452,16 +498,18 @@ def valuation(rows: list[dict], ctx: list[dict] | None = None):
 def todo(r: dict, tier: str, z: str, g: dict, hold: list[str], rv: dict | None = None) -> str:
     """판단 옆에 적는 '할 일' 한 줄. (파는 기준 — RS 70 미만 — 은 보유 종목 탭이 알려 준다.)"""
     if tier == CORE:
+        c = cautions(r)
+        tail = f" · ⚠ 사기 전 확인: {', '.join(c)}" if c else ""   # 판단은 그대로 — 무엇을 확인할지만 같이 적는다
         if r.get("val_hot"):                                     # 미장만 여기로 온다 (국장은 매수 보류)
-            return "매수 대상 · 🔴 거품 주의 → 비중 작게"
+            return "매수 대상 · 🔴 거품 주의 → 비중 작게" + tail
         rv = rv or {}
         if rv.get("rev_prio"):
-            return f"우선 매수 대상 — 매출 {_pct(rv['rev_g'])} 동반 · 여러 종목에 나눠서"
+            return f"우선 매수 대상 — 매출 {_pct(rv['rev_g'])} 동반 · 여러 종목에 나눠서" + tail
         if rv.get("rev_use"):                                    # 국장(금융업 제외)인데 우선이 아닌 이유를 적는다
             g_ = rv.get("rev_g")
             return ("매수 대상 — 매출 자료 없음(직접 확인) · 여러 종목에 나눠서" if g_ is None
-                    else f"매수 대상 — 매출 {_rev_pct(g_)}(우선 기준 +{REV_PRIO:.0%} 미만) · 여러 종목에 나눠서")
-        return "매수 대상 — 여러 종목에 나눠서"
+                    else f"매수 대상 — 매출 {_rev_pct(g_)}(우선 기준 +{REV_PRIO:.0%} 미만) · 여러 종목에 나눠서") + tail
+        return "매수 대상 — 여러 종목에 나눠서" + tail
     if tier == RISK:
         act = []
         for b in hold:
@@ -541,8 +589,10 @@ def judge(r: dict) -> dict:
     prio = bool(tier == CORE and rv["rev_prio"])
     if prio:
         why += f" / ★ 우선: 매출 {_pct(rv['rev_g'])}({rv['rev_basis']}) 동반"
+    c = cautions(r) if tier in (CORE, RISK) else []
     out.update(tier=tier, tier_ord=ORDER[tier], why=why, notes=" · ".join(notes), todo=todo(r, tier, z, g, hold, rv),
-               prio=prio, pick_list=PRIO_LIST if prio else tier)
+               prio=prio, pick_list=PRIO_LIST if prio else tier,
+               hold_cats="|".join(hold_cats(hold)) if tier == RISK else "", caution="; ".join(c))
     return out
 
 
@@ -558,11 +608,9 @@ def _annual_eps(ticker: str):
         return None
     if a is None or getattr(a, "empty", True):
         return None
-    for k in ("Diluted EPS", "Basic EPS", "Net Income Common Stockholders", "Net Income"):
-        if k in a.index:
-            s = pd.to_numeric(a.loc[k], errors="coerce").dropna().sort_index()
-            if len(s) >= 2:
-                return list(s.values)
+    for s in (ydata.eps_series(a)[0], ydata.stmt_row(a, ydata.NI_ROWS)):     # EPS(보고 → 순이익÷주식 수) → 순이익
+        if s is not None and len(s) >= 2:
+            return list(s.values)
     return None
 
 
@@ -679,7 +727,8 @@ SNAP_COLS = ["ticker", "name", "market", "price", "rs", "rs_raw", "tier", "why",
              "avg_value", "ret_10d", "from_high", "above_50", "above_200", "sector", "industry", "est_src",
              "fair_value", "fair_pe", "fair_pe_basis", "pe_fy2", "fv_gap", "pe_trailing", "pe_rel", "val_hot", "val_state",
              "fair_show", "fair_basis", "eps_norm", "fy2_chg", "peak_drop",
-             "prio", "rev_g", "rk_rev_yoy", "rk_rev_a_yoy", "rk_op_q", "rk_opm_ttm"]
+             "prio", "rev_g", "rk_rev_yoy", "rk_rev_a_yoy", "rk_op_q", "rk_opm_ttm",
+             "q_eps_src", "q_eps_end", "pick_list", "hold_cats", "caution"]
 
 
 def save_snapshot(res: pd.DataFrame, when: dt.datetime | None = None):
@@ -701,14 +750,161 @@ def record_picks(res: pd.DataFrame, when: dt.datetime | None = None):
     sub = res[res["tier"].isin([CORE, RISK])]
     if sub.empty:
         return 0
+    def col(name):
+        return sub[name] if name in sub else ""
     rec = pd.DataFrame({"ticker": sub["ticker"], "name": sub["name"], "market": sub["market"], "price": sub["price"],
                         "score": sub["rs"], "list": sub["pick_list"] if "pick_list" in sub else sub["tier"],
-                        "date": when.strftime("%Y-%m-%d")})
+                        "date": when.strftime("%Y-%m-%d"),
+                        # 나중에 '어떤 보류 사유·경고가 실제로 손실을 막았나'를 가르기 위한 기록
+                        "reason": col("hold_cats"), "val": col("val_state"), "caution": col("caution"),
+                        "ver": PICKS_VER})          # 빈 칸('주의 없음')은 CSV 에서 '기록 없음'과 구별되지 않으므로 기록 판을 같이 남긴다
     path = os.path.join(data_dir(), "picks.csv")
     old = pd.read_csv(path) if os.path.exists(path) else pd.DataFrame()
     allp = pd.concat([old, rec], ignore_index=True).drop_duplicates(["date", "ticker"], keep="last")
     allp.to_csv(path, index=False, encoding="utf-8-sig")
     return len(rec)
+
+
+PICKS_VER = 2                       # 2 = 보류 사유·거품 판단·사기 전 확인을 같이 기록하는 판
+TRACK_HORIZONS = (5, 20, 60)        # 거래일
+TRACK_SPLIT_BAND = (0.7, 1.4)       # 기록한 선정가와 그날 종가가 이만큼 넘게 다르면(분할 등) 종가를 기준으로 쓴다
+BUY_LISTS = (PRIO_LIST, CORE)
+
+
+def _entries(picks: pd.DataFrame) -> pd.DataFrame:
+    """매일 쌓인 기록 → '진입' 목록. 같은 종목이 같은 목록으로 이어지는 동안은 처음 뽑힌 날 한 번만 센다.
+    스캔한 날 기준으로 이어짐을 본다: 어느 스캔에서 빠졌다가 다시 들어오거나 목록이 바뀌면(매수 ↔ 보류, 우선 ↔ 우선 아님) 새 진입.
+    first = 매수(또는 보류)가 이어지는 구간의 첫 진입 — 우선 ↔ 우선 아님만 바뀐 진입은 False (묶음 전체를 셀 때 두 번 세지 않게).
+    보류 사유·거품 판단·주의는 처음 뽑힌 날 값이고, 그날 기록이 없으면(예전 버전의 기록) 이어진 날 가운데 처음 있는 값.
+    '우선' 표시가 생기기 전의 기록은 우선인지 알 수 없다: 그 뒤로 이어지면 처음 알게 된 값으로 채우고(새 진입으로 쪼개지 않음),
+    이어지지 않으면 prio_known=False 로 남겨 우선 여부 비교에서 뺀다."""
+    if picks is None or picks.empty:
+        return pd.DataFrame()
+    p = picks.copy()
+    p["date"] = p["date"].astype(str)
+    p["kind"] = np.where(p["list"].isin(BUY_LISTS), "buy", "hold")
+    dates = sorted(p["date"].unique())
+    pos = {d: i for i, d in enumerate(dates)}
+    extra = ("reason", "val", "caution")
+
+    def has(row, k):                # 그날 이 칸을 기록했나 — '주의 없음'은 빈 칸으로 저장되므로 기록 판으로 가린다
+        if k in row and not pd.isna(row[k]):
+            return True
+        return k == "caution" and not pd.isna(row.get("ver", np.nan))
+    prio_dates = p.loc[p["list"] == PRIO_LIST, "date"]
+    prio_start = prio_dates.min() if len(prio_dates) else None         # '우선' 표시를 기록하기 시작한 날
+    out = []
+    for _, g in p.sort_values("date").groupby("ticker", sort=False):
+        prev_i, prev, cur = None, None, None
+        for row in g.to_dict("records"):
+            i = pos[row["date"]]
+            cont = cur is not None and i == prev_i + 1 and row["kind"] == prev["kind"]
+            if cont and row["list"] != prev["list"] and prio_start is not None and prev["date"] < prio_start <= row["date"]:
+                cur["list"] = row["list"]                         # 표시가 없던 날 → 생긴 날: 같은 진입, 우선 여부만 채운다
+                prev = {**prev, "list": row["list"]}
+            if not cont or row["list"] != prev["list"]:
+                cur = {**row, "last": row["date"], "first": not cont, "seen": {k for k in extra if has(row, k)}}
+                out.append(cur)
+            else:
+                cur["last"] = row["date"]
+                for k in extra:                                   # 그날 기록이 없던 칸만 채운다 (빈 문자열도 '기록 있음')
+                    if k not in cur["seen"] and has(row, k):
+                        cur[k] = row.get(k)
+                        cur["seen"].add(k)
+            prev_i, prev = i, row
+    e = pd.DataFrame(out)
+    e["caution_known"] = e.pop("seen").map(lambda v: "caution" in v)      # '사기 전 확인'을 기록하기 전의 진입인지 가르는 용도
+    e["on"] = e["last"] == dates[-1]                    # 마지막 스캔에서도 같은 목록이었나
+    e["prio_known"] = False if prio_start is None else e["last"] >= prio_start
+    return e
+
+
+def _path_after(c: pd.Series, date, base: float):
+    """선정일 뒤의 종가 ÷ 기준가 − 1 (거래일 순서). 기준가 = 기록한 선정가 (분할 등으로 어긋나면 그날 종가)."""
+    p0 = c.asof(pd.Timestamp(date))
+    if base is None or pd.isna(base) or base <= 0 or (not pd.isna(p0) and p0 > 0 and not
+                                                      TRACK_SPLIT_BAND[0] <= p0 / base <= TRACK_SPLIT_BAND[1]):
+        base = p0
+    if base is None or pd.isna(base) or base <= 0:
+        return None
+    return c[c.index > pd.Timestamp(date)] / base - 1
+
+
+def track(picks: pd.DataFrame, prices: dict, bench: dict | None, horizons=TRACK_HORIZONS):
+    """추적 탭: 진입(첫 선정) 뒤 5·20·60거래일 수익률, 지수 대비, 선정 뒤 최대 낙폭 — 목록별·보류 사유별·경고별.
+    반환 (요약, 진입별 상세). 매도 규칙은 반영하지 않은 단순 보유 기준이고, 기간이 아직 안 지난 진입은 그 칸을 비운다."""
+    ent = _entries(picks)
+    if ent.empty:
+        return pd.DataFrame(), pd.DataFrame()
+    rows = []
+    for r in ent.to_dict("records"):
+        df = prices.get(r["ticker"])
+        if df is None or len(df) == 0:
+            continue
+        path = _path_after(df["Close"].astype(float), r["date"], _f(r.get("price")))
+        if path is None:
+            continue
+        b = (bench or {}).get("US" if r["market"] == "US" else r["market"])
+        bpath = None
+        if b is not None and len(b):
+            bc = b["Close"].astype(float)
+            bpath = _path_after(bc, r["date"], float("nan"))
+        n = len(path)
+        ret = float(path.iloc[-1]) if n else None
+        bret = float(bpath.iloc[-1]) if bpath is not None and len(bpath) else None
+        reason = _s(r.get("reason")) or ""
+        rec = {"선정일": r["date"], "목록": r["list"], "market": r["market"], "ticker": r["ticker"], "name": r["name"],
+               "보류 사유": reason.replace("|", " · ") if r["kind"] == "hold" else "",
+               "거품 판단": {"bubble": "🔴 거품 주의", "rich": "🟠 비쌈", "cheap": "🟢 쌈", "fair": "⚪ 근처",
+                         "peak": "❔ 보류", "na": "계산 불가"}.get(_s(r.get("val")), "기록 없음"),
+               "주의": _s(r.get("caution")) or "", "선정가": _f(r.get("price")),
+               "현재가": float(df["Close"].iloc[-1]), "경과": n, "지금 판단": "유지" if r.get("on") else f"빠짐({r['last']} 까지)",
+               "수익률": ret, "같은기간 지수": bret, "초과수익": None if ret is None or bret is None else ret - bret,
+               "최대 낙폭": float(min(path.min(), 0.0)) if n else None,
+               "_kind": r["kind"], "_first": bool(r.get("first")), "_reason": reason, "_val": _s(r.get("val")) or "",
+               "_caution": bool(_s(r.get("caution"))), "_cknown": bool(r.get("caution_known")),
+               "_pknown": bool(r.get("prio_known"))}
+        for h in horizons:
+            v = float(path.iloc[h - 1]) if n >= h else None
+            bv = float(bpath.iloc[h - 1]) if bpath is not None and len(bpath) >= h else None
+            rec[f"{h}일"] = v
+            rec[f"{h}일 초과"] = None if v is None or bv is None else v - bv
+        rows.append(rec)
+    det = pd.DataFrame(rows)
+    if det.empty:
+        return det, det
+    allbuy, hold = det[det["_kind"] == "buy"], det[det["_kind"] == "hold"]
+    buy = allbuy[allbuy["_first"]]                      # 우선 ↔ 우선 아님만 바뀐 진입은 '전체' 묶음에서 한 번만
+    kr_buy = allbuy[(allbuy["market"] != "US") & allbuy["_pknown"]]    # 우선 여부는 국장에만 있고, 표시가 생긴 뒤의 기록만
+    groups = [("목록", "🟢 매수 전체", buy), ("목록", RISK, hold),
+              ("시장", "🟢 매수 · 국장", buy[buy["market"] != "US"]), ("시장", "🟢 매수 · 미장", buy[buy["market"] == "US"]),
+              ("국장 우선 여부", PRIO_LIST + " (매출 +15%↑)", kr_buy[kr_buy["목록"] == PRIO_LIST]),
+              ("국장 우선 여부", CORE + " (우선 아님)", kr_buy[kr_buy["목록"] == CORE])]
+    cats = list(dict.fromkeys(c for x in hold["_reason"] for c in str(x).split("|") if c))
+    groups += [("보류 사유", c, hold[hold["_reason"].map(lambda x, c=c: c in str(x).split("|"))]) for c in cats]
+    known = buy[buy["_val"] != ""]                      # 거품 판단을 기록하기 전의 진입은 뺀다
+    groups += [("거품 경고 (🟢 매수)", "🔴 거품 주의", known[known["_val"] == "bubble"]),
+               ("거품 경고 (🟢 매수)", "경고 없음", known[known["_val"] != "bubble"]),
+               ("사기 전 확인 (🟢 매수)", "⚠ CB·BW·주식 수 증가 등 있음", buy[buy["_cknown"] & buy["_caution"]]),
+               ("사기 전 확인 (🟢 매수)", "없음", buy[buy["_cknown"] & ~buy["_caution"]])]
+    srows = []
+    for kind, name, g in groups:
+        if g.empty:
+            continue
+        x = g["초과수익"].dropna()
+        rec = {"구분": kind, "묶음": name, "진입": len(g), "집계": int(g["수익률"].notna().sum()),      # 집계 = 선정 뒤 종가가 하루라도 있는 진입
+               "평균 수익률": g["수익률"].mean(),
+               "평균 초과": x.mean() if len(x) else None, "지수 이긴 비율": (x > 1e-9).mean() if len(x) else None,
+               "평균 최대 낙폭": g["최대 낙폭"].mean(), "최악 낙폭": g["최대 낙폭"].min()}
+        for h in horizons:
+            v, xv = g[f"{h}일"].dropna(), g[f"{h}일 초과"].dropna()
+            rec[f"{h}일 건수"] = len(v)
+            rec[f"{h}일 수익률"] = v.mean() if len(v) else None
+            rec[f"{h}일 초과"] = xv.mean() if len(xv) else None
+            rec[f"{h}일 플러스"] = (v > 0).mean() if len(v) else None
+        srows.append(rec)
+    det = det.drop(columns=[c for c in det.columns if c.startswith("_")])
+    return pd.DataFrame(srows), det.sort_values(["선정일", "수익률"], ascending=[False, False]).reset_index(drop=True)
 
 
 def load_picks():

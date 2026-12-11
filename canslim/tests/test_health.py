@@ -77,3 +77,14 @@ def test_estimate_warnings_and_jump():
     w = health.check("j3", uni, prices, res(30, 0), _bench(), today=TODAY)                # 50% → 기준 초과
     assert any("'전망치 없음' 30/60" in x for x in w)
     assert health.load_history("j2")[-1]["KR_no_est"] == 0.3
+
+
+def test_derived_eps_share_is_reported():
+    uni = _us()
+    px = {u["ticker"]: _px() for u in uni}
+    res = pd.DataFrame({"ticker": [u["ticker"] for u in uni], "market": "US", "fy1_eps": 1.0, "fy2_eps": 1.1})
+    res["q_eps_src"] = ["계산" if i < 150 else "보고" for i in range(len(res))]          # 3분의 1 이 계산값
+    w = health.check("leaders", uni, px, res, _bench(), today=TODAY, save=False)
+    assert len(w) == 1 and "150/450" in w[0] and "순이익 ÷ 주식 수" in w[0]
+    res["q_eps_src"] = ["계산" if i < 40 else "보고" for i in range(len(res))]           # 9% 는 알리지 않는다
+    assert health.check("leaders", uni, px, res, _bench(), today=TODAY, save=False) == []

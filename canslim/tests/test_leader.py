@@ -13,7 +13,8 @@ TODAY = dt.date(2026, 12, 10)
 
 
 def _r(**kw):
-    base = {"ticker": "A", "name": "A", "market": "US", "price": 100.0, "rs": 95, "q_growth": 0.4, "risk_block": ""}
+    base = {"ticker": "A", "name": "A", "market": "US", "price": 100.0, "rs": 95, "q_growth": 0.4, "risk_block": "",
+            "fy1_eps": 5.0, "fy2_eps": 6.0}
     base.update(kw)
     return base
 
@@ -450,3 +451,188 @@ def test_holding_with_falling_revenue_gets_a_caution():
     assert ld.check_holding(h, {**ok, **ld.judge(ok)}, today=TODAY)["status"] == hd.HOLD
     us = _r(rk_rev_yoy=-0.07)                                                         # 미장 보유 종목에는 붙지 않는다
     assert ld.check_holding({**h, "market": "US"}, {**us, **ld.judge(us)}, today=TODAY)["status"] == hd.HOLD
+
+
+# ---------------------------------------------------------------- 계산 EPS 표시 · 사기 전 확인 · 추적
+def test_derived_quarterly_eps_is_marked():
+    g = ld.growth(_r(q_growth=0.76, q_eps_src="계산"))
+    assert g["g_ok"] is True and g["eps_derived"] is True and g["q_txt"] == "+76% ·계산" and "순이익 ÷ 주식 수" in g["g_txt"]
+    rep = ld.growth(_r(q_growth=0.76, q_eps_src="보고"))
+    assert rep["eps_derived"] is False and rep["q_txt"] == "+76%" and "순이익 ÷ 주식 수" not in rep["g_txt"]
+    assert ld.growth(_r(q_growth=None, a_yoy=0.5, q_eps_src="계산"))["eps_derived"] is False      # 분기 값이 없으면 표시하지 않는다
+
+
+def test_buy_todo_lists_what_to_check_without_changing_the_verdict():
+    warn = "신주인수권부사채·전환사채 발행 결정(2026-11-26) — 잠재 희석; 주식 수 +9%(1년) — 유상증자 여부 공시로 확인; 업종 약세(업종 RS 30 · 8종목)"
+    r = _kr(rk_rev_yoy=0.41, risk_warn=warn)
+    j = ld.judge(r)
+    assert j["tier"] == ld.CORE and j["prio"] is True                                     # 판단은 그대로
+    assert j["todo"] == ("우선 매수 대상 — 매출 +41% 동반 · 여러 종목에 나눠서 · ⚠ 사기 전 확인: "
+                         "신주인수권부사채·전환사채 발행 결정(2026-11-26), 주식 수 +9%(1년)")
+    assert j["caution"] == "신주인수권부사채·전환사채 발행 결정(2026-11-26); 주식 수 +9%(1년)" and j["hold_cats"] == ""
+    none = ld.judge(_kr(rk_rev_yoy=0.41, fy1_eps=None, fy2_eps=None))                     # 애널리스트 전망이 아예 없는 종목
+    assert none["tier"] == ld.CORE and none["todo"].endswith("⚠ 사기 전 확인: 애널리스트 전망 없음(이익 정점·적정가 점검 못 함)")
+    clean = ld.judge(_kr(rk_rev_yoy=0.41, risk_warn="업종 약세(업종 RS 30 · 8종목)"))
+    assert "⚠" not in clean["todo"] and clean["caution"] == ""
+    us = ld.judge(_r(risk_warn="주식 수 +7%(1년)", val_hot=True))
+    assert us["todo"] == "매수 대상 · 🔴 거품 주의 → 비중 작게 · ⚠ 사기 전 확인: 주식 수 +7%(1년)"
+    held = ld.judge(_kr(rk_rev_yoy=-0.1, risk_block="실적 발표 D-3 — 발표 뒤 매수 검토", risk_warn=warn))
+    assert held["tier"] == ld.RISK and "⚠ 사기 전 확인" not in held["todo"]               # 보류는 보류 사유를 적는다
+    assert held["hold_cats"] == "실적 발표 임박|매출 감소(국장)" and held["caution"].startswith("신주인수권부사채")
+    assert ld.judge(_r(rs=50))["caution"] == ""                                           # 매수 대상이 아니면 적지 않는다
+
+
+def test_fair_value_withheld_label_does_not_read_as_a_warning():
+    r = _kr(fair_value=300.0, fair_pe=8.0, pe_fy2=2.2, pe_anomaly=True, pe_trailing=3.0)
+    v = ld._val_fields(r, 12.0)
+    assert v["val_state"] == "peak" and v["fair_show"] is None
+    assert v["val_txt"].startswith("❔ 적정가 보류") and "위험 신호는 아님" in v["val_txt"] and "의심" not in v["val_txt"]
+
+
+def _trk_prices():
+    idx = pd.bdate_range("2026-09-01", periods=80)
+    up = pd.DataFrame({"Close": np.linspace(100, 179, 80)}, index=idx)                    # 하루 +1 씩
+    dip = pd.DataFrame({"Close": [100.0] * 10 + [80.0] * 5 + [120.0] * 65}, index=idx)    # 뽑힌 뒤 -20% 까지 빠졌다가 회복
+    flat = pd.DataFrame({"Close": [50.0] * 80}, index=idx)
+    return idx, {"UP": up, "DIP": dip, "KR": flat, "NEW": up}, {"US": flat, "KOSPI": flat}
+
+
+def test_track_counts_first_entry_once_and_measures_horizons_and_drawdown():
+    idx, px, bench = _trk_prices()
+    d = lambda i: str(idx[i].date())  # noqa: E731
+    rows = []
+    for i in (9, 10, 11):                                                                  # 사흘 연속 스캔
+        rows += [{"date": d(i), "ticker": "UP", "name": "UP", "market": "US", "price": float(px["UP"]["Close"].iloc[i]),
+                  "list": ld.CORE, "reason": "", "val": "bubble", "caution": ""},
+                 {"date": d(i), "ticker": "KR", "name": "KR", "market": "KOSPI", "price": 50.0, "list": ld.PRIO_LIST,
+                  "reason": "", "val": "fair", "caution": "주식 수 +7%(1년)"}]
+    rows.append({"date": d(9), "ticker": "DIP", "name": "DIP", "market": "US", "price": 100.0, "list": ld.RISK,
+                 "reason": "실적 발표 임박|거품 주의(국장)", "val": "", "caution": ""})
+    rows.append({"date": d(11), "ticker": "DIP", "name": "DIP", "market": "US", "price": 80.0, "list": ld.RISK,   # 하루 빠졌다가 다시 → 새 진입
+                 "reason": "실적 발표 임박", "val": "", "caution": ""})
+    rows.append({"date": d(11), "ticker": "NEW", "name": "NEW", "market": "US", "price": float("nan"), "list": ld.CORE})   # 예전 형식(칸 없음)
+    summ, det = ld.track(pd.DataFrame(rows), px, bench)
+    assert len(det) == 5 and sorted(det["ticker"]) == ["DIP", "DIP", "KR", "NEW", "UP"]   # UP·KR 은 사흘 뽑혔어도 한 번
+    up = det[det["ticker"] == "UP"].iloc[0]
+    assert up["선정일"] == d(9) and up["경과"] == 70 and up["지금 판단"] == "유지" and up["거품 판단"] == "🔴 거품 주의"
+    assert abs(up["5일"] - 5 / 109) < 1e-9 and abs(up["20일"] - 20 / 109) < 1e-9 and abs(up["60일"] - 60 / 109) < 1e-9
+    assert abs(up["20일 초과"] - 20 / 109) < 1e-9 and up["최대 낙폭"] == 0.0                  # 지수는 제자리 · 한 번도 선정가 아래로 안 감
+    first, again = det[det["ticker"] == "DIP"].sort_values("선정일").to_dict("records")
+    assert first["지금 판단"].startswith("빠짐") and abs(first["최대 낙폭"] + 0.2) < 1e-9 and abs(first["수익률"] - 0.2) < 1e-9
+    assert first["보류 사유"] == "실적 발표 임박 · 거품 주의(국장)" and again["선정일"] == d(11) and abs(again["수익률"] - 0.5) < 1e-9
+    new = det[det["ticker"] == "NEW"].iloc[0]
+    assert new["거품 판단"] == "기록 없음" and abs(new["수익률"] - (179 / 111 - 1)) < 1e-9     # 선정가가 없으면 그날 종가 기준
+    s = summ.set_index(["구분", "묶음"])
+    assert s.loc[("목록", "🟢 매수 전체"), "진입"] == 3 and s.loc[("목록", ld.RISK), "진입"] == 2
+    assert s.loc[("국장 우선 여부", ld.PRIO_LIST + " (매출 +15%↑)"), "진입"] == 1          # 우선 여부는 국장끼리만 견준다
+    assert ("국장 우선 여부", ld.CORE + " (우선 아님)") not in s.index
+    assert s.loc[("시장", "🟢 매수 · 미장"), "진입"] == 2 and s.loc[("시장", "🟢 매수 · 국장"), "진입"] == 1
+    assert s.loc[("보류 사유", "실적 발표 임박"), "진입"] == 2 and s.loc[("보류 사유", "거품 주의(국장)"), "진입"] == 1
+    assert s.loc[("거품 경고 (🟢 매수)", "🔴 거품 주의"), "진입"] == 1 and s.loc[("거품 경고 (🟢 매수)", "경고 없음"), "진입"] == 1
+    assert s.loc[("사기 전 확인 (🟢 매수)", "⚠ CB·BW·주식 수 증가 등 있음"), "진입"] == 1
+    assert s.loc[("사기 전 확인 (🟢 매수)", "없음"), "진입"] == 1                              # 기록이 없는 예전 형식(NEW)은 어느 쪽에도 안 센다
+    hold = s.loc[("목록", ld.RISK)]
+    assert hold["60일 건수"] == 2 and abs(hold["60일 수익률"] - (0.2 + 0.5) / 2) < 1e-9 and hold["60일 플러스"] == 1.0
+    assert abs(hold["평균 최대 낙폭"] + 0.1) < 1e-9 and abs(hold["최악 낙폭"] + 0.2) < 1e-9
+    assert ld.track(pd.DataFrame(), px, bench)[0].empty
+
+
+def test_track_leaves_unfinished_horizons_empty_and_handles_split_prices():
+    idx, px, bench = _trk_prices()
+    late = str(idx[-8].date())                                                             # 7거래일 전 진입
+    picks = pd.DataFrame([{"date": late, "ticker": "UP", "name": "UP", "market": "US", "price": float(px["UP"]["Close"].iloc[-8]),
+                           "list": ld.CORE, "reason": "", "val": "fair", "caution": ""},
+                          {"date": late, "ticker": "KR", "name": "KR", "market": "KOSPI", "price": 500.0,      # 기록 뒤 10:1 분할
+                           "list": ld.RISK, "reason": "희석(증자·주식 수)", "val": "fair", "caution": ""},
+                          {"date": late, "ticker": "GONE", "name": "GONE", "market": "US", "price": 10.0, "list": ld.CORE}])
+    summ, det = ld.track(picks, px, bench)
+    assert list(det["ticker"]) == ["UP", "KR"]                                             # 가격을 못 받은 종목은 뺀다
+    up, kr = det.iloc[0], det.iloc[1]
+    assert up["경과"] == 7 and up["5일"] > 0 and pd.isna(up["20일"]) and pd.isna(up["60일 초과"])
+    assert abs(kr["수익률"]) < 1e-9 and kr["최대 낙폭"] == 0.0                              # 선정가 500 이 아니라 그날 종가 50 기준
+    s = summ.set_index(["구분", "묶음"]).loc[("목록", "🟢 매수 전체")]
+    assert s["5일 건수"] == 1 and s["20일 건수"] == 0 and pd.isna(s["20일 수익률"])
+
+
+def test_record_picks_keeps_hold_reason_valuation_and_caution(monkeypatch, tmp_path):
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    rows = [_kr(ticker="BUY", name="BUY", rk_rev_yoy=0.4, risk_warn="주식 수 +7%(1년)", val_state="cheap", q_eps_src="계산"),
+            _kr(ticker="HELD", name="HELD", rk_rev_yoy=-0.1, val_state="bubble")]
+    for r in rows:
+        r.update(ld.judge(r))
+    ld.record_picks(pd.DataFrame(rows), dt.datetime(2026, 12, 11, 8, 0))
+    p = ld.load_picks().set_index("ticker")
+    assert p.loc["HELD", "reason"] == "매출 감소(국장)" and p.loc["HELD", "val"] == "bubble"
+    assert p.loc["BUY", "caution"] == "주식 수 +7%(1년)" and p.loc["BUY", "val"] == "cheap" and pd.isna(p.loc["BUY", "reason"])
+    snap = pd.read_csv(ld.save_snapshot(pd.DataFrame(rows), dt.datetime(2026, 12, 11, 8, 0)))
+    assert {"hold_cats", "caution", "pick_list", "q_eps_src"} <= set(snap.columns)
+
+
+def test_track_label_change_starts_a_new_entry_but_is_counted_once_overall():
+    idx, px, bench = _trk_prices()
+    d = lambda i: str(idx[i].date())  # noqa: E731
+    row = lambda i, lst, **kw: {"date": d(i), "ticker": "KR", "name": "KR", "market": "KOSPI", "price": 50.0, "list": lst, **kw}  # noqa: E731
+    # 첫날은 예전 버전 기록(보류 사유·거품 판단 칸 없음) → 둘째 날 값으로 채운다. 셋째 날부터 '우선'으로 바뀜
+    picks = pd.DataFrame([row(9, ld.CORE), row(10, ld.CORE, val="bubble", caution="주식 수 +7%(1년)"), row(11, ld.PRIO_LIST, val="fair", caution=""),
+                          row(12, ld.PRIO_LIST, val="fair", caution=""),
+                          {**row(9, ld.PRIO_LIST), "ticker": "ZZ"}])            # 첫날부터 '우선' 표시가 있던 기록 (가격 없는 종목 → 표에는 안 나옴)
+    summ, det = ld.track(picks, px, bench)
+    assert list(det.sort_values("선정일")["목록"]) == [ld.CORE, ld.PRIO_LIST] and list(det.sort_values("선정일")["선정일"]) == [d(9), d(11)]
+    first = det[det["목록"] == ld.CORE].iloc[0]
+    assert first["거품 판단"] == "🔴 거품 주의" and first["주의"] == "주식 수 +7%(1년)" and first["지금 판단"].startswith("빠짐")
+    s = summ.set_index(["구분", "묶음"])
+    assert s.loc[("목록", "🟢 매수 전체"), "진입"] == 1                                       # 같은 매수 구간은 전체에서 한 번
+    assert s.loc[("국장 우선 여부", ld.PRIO_LIST + " (매출 +15%↑)"), "진입"] == 1
+    assert s.loc[("국장 우선 여부", ld.CORE + " (우선 아님)"), "진입"] == 1
+    assert s.loc[("거품 경고 (🟢 매수)", "🔴 거품 주의"), "진입"] == 1 and ("거품 경고 (🟢 매수)", "경고 없음") not in s.index
+
+
+def test_track_fills_priority_for_records_made_before_the_label_existed():
+    """'우선' 표시가 생기기 전날의 기록: 다음 날로 이어지면 그 값으로 채우고(쪼개지 않음), 이어지지 않으면 우선 여부 비교에서 뺀다."""
+    idx, px, bench = _trk_prices()
+    px = {**px, "K1": px["KR"], "K2": px["KR"], "K3": px["KR"]}
+    d = lambda i: str(idx[i].date())  # noqa: E731
+    row = lambda i, t, lst: {"date": d(i), "ticker": t, "name": t, "market": "KOSPI", "price": 50.0, "list": lst}  # noqa: E731
+    picks = pd.DataFrame([row(9, "K1", ld.CORE), row(10, "K1", ld.PRIO_LIST),      # 표시가 생긴 날 '우선'으로 드러남
+                          row(9, "K2", ld.CORE), row(10, "K2", ld.CORE),           # 우선 아님으로 확인됨
+                          row(9, "K3", ld.CORE), row(10, "K3", ld.RISK)])          # 표시가 생긴 날에는 보류 → 우선이었는지 알 수 없음
+    summ, det = ld.track(picks, px, bench)
+    buys = det[det["목록"] != ld.RISK].set_index("ticker")
+    assert list(buys.loc[["K1", "K2", "K3"], "선정일"]) == [d(9)] * 3              # 셋 다 처음 뽑힌 날 그대로, 진입은 하나씩
+    assert buys.loc["K1", "목록"] == ld.PRIO_LIST and buys.loc["K2", "목록"] == ld.CORE
+    s = summ.set_index(["구분", "묶음"])
+    assert s.loc[("목록", "🟢 매수 전체"), "진입"] == 3
+    assert s.loc[("국장 우선 여부", ld.PRIO_LIST + " (매출 +15%↑)"), "진입"] == 1
+    assert s.loc[("국장 우선 여부", ld.CORE + " (우선 아님)"), "진입"] == 1          # K3 는 빠진다
+    assert s.loc[("목록", "🟢 매수 전체"), "집계"] == 3 and s.loc[("목록", ld.RISK), "진입"] == 1
+
+
+def test_track_reports_how_many_entries_are_behind_the_average():
+    idx, px, bench = _trk_prices()
+    last = str(idx[-1].date())
+    picks = pd.DataFrame([{"date": str(idx[9].date()), "ticker": "UP", "name": "UP", "market": "US", "price": 109.0, "list": ld.CORE},
+                          {"date": last, "ticker": "NEW", "name": "NEW", "market": "US", "price": 179.0, "list": ld.CORE}])   # 오늘 뽑혀 아직 종가 없음
+    summ, _ = ld.track(picks, px, bench)
+    r = summ.set_index(["구분", "묶음"]).loc[("목록", "🟢 매수 전체")]
+    assert r["진입"] == 2 and r["집계"] == 1 and r["평균 수익률"] > 0
+
+
+def test_track_tells_no_caution_from_not_recorded_after_csv_round_trip(monkeypatch, tmp_path):
+    """'주의 없음'은 CSV 에 빈 칸으로 저장된다 — 예전 판의 '기록 없음'과 섞이지 않아야 '없음' 묶음이 생긴다."""
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    idx, px, bench = _trk_prices()
+    px = {**px, "WARN": px["KR"], "CLEAN": px["KR"], "OLD": px["KR"]}
+    day = idx[9]
+    rows = [_kr(ticker="WARN", name="WARN", rk_rev_yoy=0.4, risk_warn="주식 수 +7%(1년)"), _kr(ticker="CLEAN", name="CLEAN", rk_rev_yoy=0.4)]
+    for r in rows:
+        r.update(ld.judge(r))
+    assert rows[1]["caution"] == ""
+    ld.record_picks(pd.DataFrame(rows), dt.datetime(day.year, day.month, day.day, 8, 0))
+    picks = ld.load_picks()
+    assert pd.isna(picks.set_index("ticker").loc["CLEAN", "caution"])                      # 저장하면 빈 칸이 된다
+    old = {"date": str(day.date()), "ticker": "OLD", "name": "OLD", "market": "KOSPI", "price": 50.0, "list": ld.CORE}   # 예전 판 기록
+    summ, det = ld.track(pd.concat([picks, pd.DataFrame([old])], ignore_index=True), px, bench)
+    s = summ.set_index(["구분", "묶음"])
+    assert s.loc[("사기 전 확인 (🟢 매수)", "⚠ CB·BW·주식 수 증가 등 있음"), "진입"] == 1
+    assert s.loc[("사기 전 확인 (🟢 매수)", "없음"), "진입"] == 1                              # OLD 는 어느 쪽에도 안 들어간다
+    assert s.loc[("목록", "🟢 매수 전체"), "진입"] == 3

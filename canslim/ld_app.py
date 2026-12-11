@@ -70,15 +70,26 @@ HOLD_INTRO = (
     f"🟡 주의 = 실적 성장 조건 이탈 · 매수가 대비 -{ld.LOSS_WARN:.0%} · 전망치 하향 · 국장 매출 감소/영업적자 · 위험 점검 사유\n"
     "수익이 많이 났다고 팔라고 하지 않습니다 — 검증에서 +20% 익절은 오르는 종목을 일찍 팔아 수익을 깎았습니다. "
     "손절가는 선택이고(검증에서 좁은 손절은 수익을 깎았습니다), 스캔 범위 밖의 보유 종목도 함께 조회합니다.")
-TRK_SUM_COLS = [("선정일", "선정일", 95), ("목록", "목록", 170), ("종목수", "종목 수", 65), ("평균수익률", "평균 수익률", 95),
-                ("같은기간지수", "같은 기간 지수", 110), ("평균초과수익", "평균 초과수익", 105), ("지수초과비율", "지수 초과 비율", 105)]
-TRK_DET_COLS = [("선정일", "선정일", 95), ("목록", "목록", 170), ("market", "시장", 65), ("ticker", "티커", 90),
-                ("name", "종목명", 170), ("선정가", "선정가", 90), ("현재가", "현재가", 90), ("수익률", "수익률", 80),
-                ("같은기간 지수", "같은 기간 지수", 110), ("초과수익", "초과수익", 85)]
+_H = ld.TRACK_HORIZONS
+TRK_SUM_COLS = ([("구분", "구분", 150), ("묶음", "묶음", 250), ("진입", "진입 건수", 70), ("집계", "수익률 잡힌 건수", 110),
+                 ("평균 수익률", "지금까지 수익률", 105),
+                 ("평균 초과", "지수 대비", 80), ("지수 이긴 비율", "지수 이긴 비율", 100)]
+                + [c for h in _H for c in ((f"{h}일 건수", f"{h}일 지난 건수", 95), (f"{h}일 수익률", f"{h}일 수익률", 85),
+                                           (f"{h}일 초과", f"{h}일 지수 대비", 95), (f"{h}일 플러스", f"{h}일 플러스 비율", 105))]
+                + [("평균 최대 낙폭", "평균 최대 낙폭", 100), ("최악 낙폭", "가장 큰 낙폭", 90)])
+TRK_DET_COLS = ([("선정일", "처음 뽑힌 날", 95), ("목록", "목록", 130), ("market", "시장", 65), ("ticker", "티커", 90),
+                 ("name", "종목명", 160), ("보류 사유", "보류 사유", 200), ("거품 판단", "거품 판단", 95),
+                 ("선정가", "선정가", 85), ("현재가", "현재가", 85), ("경과", "지난 거래일", 80), ("수익률", "수익률", 75),
+                 ("같은기간 지수", "같은 기간 지수", 100), ("초과수익", "지수 대비", 80)]
+                + [c for h in _H for c in ((f"{h}일", f"{h}일 수익률", 80), (f"{h}일 초과", f"{h}일 지수 대비", 95))]
+                + [("최대 낙폭", "최대 낙폭", 80), ("지금 판단", "지금도 같은 판단?", 150), ("주의", "사기 전 확인", 260)])
 LEFT = {"tier", "name", "risk_txt", "notes", "est_txt", "why", "chart_txt", "industry_txt", "error", "목록", "q_txt", "a_txt",
-        "todo", "val_txt", "pe_txt", "rev_txt"}
+        "todo", "val_txt", "pe_txt", "rev_txt", "구분", "묶음", "보류 사유", "주의", "지금 판단"}
 PRICE = {"price", "선정가", "현재가", "fair_show"}
-PCT = {"수익률", "같은 기간 지수", "초과수익", "평균수익률", "같은기간지수", "평균초과수익"}
+PCT = ({"수익률", "같은기간 지수", "초과수익", "평균 수익률", "평균 초과", "평균 최대 낙폭", "최악 낙폭", "최대 낙폭"}
+       | {f"{h}일{x}" for h in _H for x in ("", " 수익률", " 초과")})
+RATE = {"지수 이긴 비율"} | {f"{h}일 플러스" for h in _H}
+COUNT = {"rs", "진입", "집계", "경과"} | {f"{h}일 건수" for h in _H}
 TAGS = {ld.CORE: "core", ld.RISK: "risk", ld.WATCH: "watch"}
 
 
@@ -96,9 +107,9 @@ def fmt(key, row):
         return f"{v:,.0f}" if row.get("market") != "US" and v >= 1000 else f"{v:,.2f}"
     if key in PCT:
         return f"{v * 100:+.1f}%"
-    if key == "지수초과비율":
+    if key in RATE:
         return f"{v * 100:.0f}%"
-    if key in ("rs", "종목수"):
+    if key in COUNT:
         return f"{v:.0f}"
     if key == "fv_gap":
         return f"{v * 100:+.0f}%"
@@ -217,7 +228,9 @@ class App(tk.Tk):
             "⏸ 매수 보류 = 조건은 맞지만 실적 발표 7일 이내·희석·영업현금흐름 적자·거래대금 부족·내년 이익 감소 전망(❔ 이익 정점 의심), 국장은 🔴 거품 주의·매출 감소·영업적자도.   👀 관찰 = 아직 매수 아님('할 일' 칸에 무엇이 바뀌면 매수 대상인지).\n"
             "적정가 = 내년 EPS 전망 × 같은 업종 다른 종목들의 PER 중앙값 (참고 — 판단에는 안 씀). 내년 이익이 줄 것으로 전망되면 평년 이익 기준으로 낮춰 계산합니다.   "
             f"🔴 거품 주의 = 최근 연도 이익 기준 PER 이 같은 시장 중앙값의 {ld.PE_HOT}배↑ — 검증에서 국장은 뚜렷이 부진해 매수 보류, 미장은 뚜렷한 차이가 없어 표시만 합니다.   "
-            f"파는 기준은 💼 보유 종목 탭(RS {ld.EXIT_RS} 미만). 승률이 높은 방식이 아닙니다 — 근거와 한계는 📊 검증 근거 탭.")).grid(
+            f"파는 기준은 💼 보유 종목 탭(RS {ld.EXIT_RS} 미만). 승률이 높은 방식이 아닙니다 — 근거와 한계는 📊 검증 근거 탭.\n"
+            "'할 일' 끝의 ⚠ 사기 전 확인 = 판단은 🟢 그대로이고, 전환사채·신주인수권부사채 발행 결정·주식 수 증가·애널리스트 전망 없음을 같이 적은 것.   "
+            "분기 EPS 의 '·계산' = Yahoo 가 EPS 항목을 비워 보내 순이익 ÷ 주식 수로 계산한 값.")).grid(
             row=2, column=0, columnspan=2, sticky="w")
         self.nb.add(self.t_cand.master, text="  🟢 매수 판단  ")
         self.t_all = self._tree(self.nb, ALL_COLS)
@@ -249,11 +262,14 @@ class App(tk.Tk):
         bar = ttk.Frame(f, padding=(6, 6, 6, 2))
         bar.pack(fill="x")
         ttk.Button(bar, text="🔄 추적 새로고침", command=self.refresh_tracking).pack(side="left")
-        ttk.Label(bar, foreground="#555", text="   스캔할 때마다 🟢 매수·⏸ 매수 보류 종목을 기록합니다. 선정일 가격 대비 지금까지의 수익률을 같은 기간 지수와 비교합니다 "
-                                               "(매도 규칙은 반영하지 않은 단순 보유 기준).").pack(side="left")
+        ttk.Label(bar, foreground="#555", justify="left", text=(
+            "   스캔할 때마다 🟢 매수·⏸ 매수 보류 종목을 기록합니다. 같은 종목은 처음 뽑힌 날 한 번만 세고, 그날 가격 대비 "
+            f"{'·'.join(str(h) for h in ld.TRACK_HORIZONS)}거래일 뒤 수익률과 최대 낙폭을 같은 기간 지수와 비교합니다.\n"
+            "   위 표 = 묶음별 비교(매수 vs 보류 · 국장 우선 vs 우선 아님 · 보류 사유별 · 거품 경고별), 아래 표 = 종목별. "
+            "기간이 아직 안 지난 칸은 비어 있습니다 (매도 규칙은 반영하지 않은 단순 보유 기준).")).pack(side="left")
         pw = ttk.PanedWindow(f, orient="vertical")
         pw.pack(fill="both", expand=True)
-        self.t_trs = self._tree(pw, TRK_SUM_COLS, height=7)
+        self.t_trs = self._tree(pw, TRK_SUM_COLS, height=12)
         self.t_trd = self._tree(pw, TRK_DET_COLS)
         pw.add(self.t_trs.master, weight=1)
         pw.add(self.t_trd.master, weight=2)
@@ -319,7 +335,8 @@ class App(tk.Tk):
             allvals.append(vals)
         if not hasattr(self, "_font"):
             self._font = tkfont.Font(family=FONT[0], size=10, weight="bold")
-        uitable.autosize(tree, tree.cols, allvals, self._font, floor=lambda key, w: w if key in LEFT else 40, cap=620)
+        uitable.autosize(tree, tree.cols, allvals, self._font, floor=lambda key, w: w if key in LEFT else 40,
+                         cap=lambda key: 900 if key == "todo" else 620)      # '할 일'은 끝의 ⚠ 사기 전 확인까지 보이게
 
     # ------------------------------------------------------------------ 메뉴·차트·찾기
     def _popup(self, e, tree):
@@ -606,7 +623,7 @@ class App(tk.Tk):
                 if need:
                     prices.update(screener.download_prices(need, period=em.PRICE_PERIOD, log=log))
                 bench = self.bench or earnscan.load_bench(log)
-                summ, det = em.tracking(picks, prices, bench)
+                summ, det = ld.track(picks, prices, bench)
                 self.q.put(("call", lambda: self._show_tracking(summ, det)))
             except Exception:  # noqa: BLE001
                 self.q.put(("error", traceback.format_exc()))
@@ -614,11 +631,13 @@ class App(tk.Tk):
 
     def _show_tracking(self, summ, det):
         self.trk = (summ, det)
-        sign = lambda r: "pos" if (r.get("평균초과수익") if "평균초과수익" in r else r.get("초과수익") or 0) and (  # noqa: E731
-            (r.get("평균초과수익") if "평균초과수익" in r else r.get("초과수익")) > 0) else "neg"
+
+        def sign(r):
+            v = r.get("평균 초과") if "평균 초과" in r else r.get("초과수익")
+            return "na" if _nan(v) else ("pos" if v > 0 else "neg")
         self._fill(self.t_trs, summ, tagfn=sign)
         self._fill(self.t_trd, det, tagfn=sign)
-        self._idle(f"추적: 선정 {len(det)}건")
+        self._idle(f"추적: 진입 {len(det)}건 (같은 종목은 처음 뽑힌 날 한 번만 셉니다)")
 
     # ------------------------------------------------------------------ 저장·도움말
     def save_csv(self):
@@ -659,6 +678,7 @@ HELP = f"""[이 프로그램] 주가가 강하면서(RS) 실적이 실제로 크
                              RS = 같은 시장 종목 중 최근 12개월(최근 3개월 2배 가중) 수익률 백분위 (1~99)
                 ② 실적 성장 최근 분기 EPS 가 전년 같은 분기보다 +{ld.GROWTH_MIN:.0%} 이상 늘었거나 흑자 전환
                              분기 자료가 없으면 직전 회계연도 EPS. 국장은 직전 회계연도만 충족해도 인정합니다(국장은 연간 기준으로 검증).
+                             '·계산' = Yahoo 가 EPS 항목을 비워 보내 순이익 ÷ 주식 수로 계산한 값 (아래 [자료])
  🟢 매수 · 우선  국장 🟢 매수 가운데 매출도 +{ld.REV_PRIO:.0%} 이상(최근 분기, 전년 같은 분기 대비) 늘어난 종목 — 표 맨 위, 진한 초록
                 (금융업은 '매출'에 평가이익이 섞여 제외. 미장은 검증에서 차이가 없어 우선 표시를 하지 않습니다 — 아래 [매출])
  ⏸ 매수 보류   두 조건은 맞지만 지금 사기 전에 확인할 것이 있음
@@ -679,7 +699,8 @@ HELP = f"""[이 프로그램] 주가가 강하면서(RS) 실적이 실제로 크
                 ❔ 이익 정점 의심 = 애널리스트의 내년 EPS 전망이 올해보다 {ld.PEAK_DROP:.0%} 넘게 낮음 (예: 올해 이익이 폭증한 정유주).
                    내년 전망대로 계산하면 싸 보이므로 '쌈'이라고 하지 않고, 적정가를 평년 이익 기준으로 다시 계산해 보여 줍니다.
                    평년 이익 = 최근 4년 실제 EPS 와 올해·내년 전망의 중앙값 (내년 전망보다 높게는 안 잡음). 과거 EPS 가 부족하면 적정가는 비웁니다.
-                ❔ 판단 보류 = 적정가를 믿기 어려워 비워 둠 (판단은 그대로) — 내년 이익 기준 PER 이 업종의 40% 미만 ·
+                ❔ 적정가 보류 · ❔ 판단 보류 = 적정가를 믿기 어려워 비워 둠 (위험 신호가 아니고, 판단도 그대로) —
+                   자기 PER 이 업종의 40% 미만이라 업종 PER 을 곱하기 어려움(지주사·일회성 이익·이익 정점) ·
                    경기순환 업종의 이익률이 최근 몇 년 중 최고인데 싸 보임 · 내년 전망을 낸 애널리스트가 너무 적거나 올해의 절반 미만
  판단에 쓰는 것은 🔴 거품 주의(국장)와 ❔ 이익 정점 의심(내년 이익 감소 전망)입니다.
   · 내년 이익 감소 전망 → ⏸ 매수 보류 (국장·미장). 과거 전망치가 없어 이 기준 자체는 검증하지 못했습니다.
@@ -703,6 +724,19 @@ HELP = f"""[이 프로그램] 주가가 강하면서(RS) 실적이 실제로 크
  미장        표시만 합니다. 검증에서 매출 15%↑ 종목의 플러스 비율은 55%로 전체(57%)보다 낮았고, 매출 감소 종목이 오히려 좋았습니다.
  검증은 직전 회계연도 매출 기준 2년 반치이고, 프로그램은 더 최신인 분기 매출을 씁니다. 자세한 표는 📊 검증 근거 탭.
 
+[사기 전 확인 — 🟢 매수의 '할 일' 칸 끝에 붙는 ⚠]
+ 판단은 🟢 그대로 두고, 확인할 것을 같이 적습니다: 전환사채(CB)·신주인수권부사채(BW) 발행 결정 · 주식 수 증가(1년 +{quality.SHARES_WARN:.0%}↑) ·
+ 애널리스트 전망 없음(이익 정점·적정가를 점검하지 못한 종목).
+ 보류로 내리지 않는 이유: 국장은 CB·BW·주식 수 증가가 이후 수익에 미친 영향을 검증할 과거 공시 자료가 없고,
+ 미장은 검증에서 주식 수 +5~10% 종목이 오히려 좋았습니다. 추적 탭이 이 표시가 붙은 종목을 따로 묶어 기록합니다.
+
+[자료 — Yahoo 가 EPS·매출 항목을 비워 보낼 때]
+ 2026년 12월 10일 무렵부터 Yahoo 가 새로 받는 재무 자료에서 EPS·매출 항목을 비워 보냅니다(순이익·영업이익·주식 수는 옵니다).
+ · EPS 가 없으면 순이익 ÷ 주식 수로 계산합니다('·계산' 표시). 비교하는 두 분기 모두 같은 방식으로 계산합니다.
+   확인: 보고된 EPS 가 있는 미장 418종목에서 이렇게 계산한 증가율이 +25% 기준 판정을 바꾼 것은 1종목(차이 중앙 0.5%p).
+ · EPS 가 최근 분기만 빠져 있을 때도(순이익은 최근 분기까지 있음) 계산한 값으로 최근 분기를 봅니다 — 한 분기 전 실적으로 판단하지 않게.
+ · 매출이 없으면 Yahoo 의 다른 매출 항목(Operating Revenue)을 씁니다. 확인: 국장 34종목 전부·미장 40종목 중 34종목에서 같은 값.
+
 [판단에 쓰지 않고 표시만 하는 것]
  · 시장 국면 — 검증에서 시장 약세 달에 현금으로 있으면 수익이 낮아졌습니다 (미장 연 +36% → +27%, 국장 +13% → +3.5%).
  · 애널리스트 전망치 상향/하향 — 과거 자료가 없어 검증하지 못했습니다. 기록을 쌓아 나중에 확인합니다.
@@ -725,8 +759,16 @@ HELP = f"""[이 프로그램] 주가가 강하면서(RS) 실적이 실제로 크
 [🔍 전체 종목 탭] 모든 종목의 판단과 그 이유(✖ 매수 아님 포함)를 보여 줍니다. Ctrl+F 로 종목을 찾으면 이 표에서 그 줄로 갑니다
  (종목명·코드·티커·초성, 같은 검색어로 다시 Enter = 다음 종목).
 
-[📈 추적] 스캔할 때마다 🟢 매수·⏸ 매수 보류 종목을 기록하고, 선정일 가격 대비 수익률을 같은 기간 지수와 비교합니다.
- '🟢 매수 · 우선'은 따로 묶어 기록합니다 — 우선 표시가 실제로 더 나았는지 여기서 확인할 수 있습니다.
+[📈 추적] 스캔할 때마다 🟢 매수·⏸ 매수 보류 종목을 기록하고, 이후 성과를 같은 기간 지수와 비교합니다.
+ · 같은 종목이 며칠째 매수(또는 보류)로 이어지면 처음 뽑힌 날 한 번만 셉니다. 빠졌다가 다시 들어오거나 매수 ↔ 보류가 바뀌면 새로 셉니다.
+ · {'·'.join(str(h) for h in ld.TRACK_HORIZONS)}거래일 뒤 수익률·지수 대비·플러스 비율, 그리고 뽑힌 뒤 가장 많이 빠졌던 폭(최대 낙폭, 선정가 대비 종가 기준)을 보여 줍니다.
+ · 위 표의 묶음: 🟢 매수 vs ⏸ 보류 · 국장 vs 미장 · 국장 우선 vs 우선 아님 · 보류 사유별 · 🔴 거품 경고 유무 · '사기 전 확인' 표시 유무.
+   (우선 ↔ 우선 아님이 바뀌면 그 묶음에서는 새로 세지만, '🟢 매수 전체'에서는 한 번만 셉니다.
+    '우선' 표시가 생기기 전에만 기록된 종목은 우선인지 알 수 없어 우선 여부 비교에서 뺍니다.)
+ · '진입 건수' = 그 묶음에 뽑힌 건수, '수익률 잡힌 건수' = 그 가운데 뽑힌 뒤 종가가 하루라도 있어 '지금까지 수익률' 평균에 들어간 건수.
+   보류한 종목이 🟢 보다 실제로 못했는지가 여기서 나옵니다 — 손실을 못 막은 보류 사유는 뺄 근거가 됩니다.
+ · 기간이 아직 지나지 않은 칸은 비어 있습니다(20거래일 ≈ 한 달, 60거래일 ≈ 석 달). 건수가 적을 때의 평균은 우연일 수 있습니다.
+ · 보류 사유·거품 판단은 이 버전부터 기록합니다. 그 전에 뽑힌 종목은 이후 첫 기록으로 채우고, 끝내 없으면 '기록 없음'입니다.
  이 프로그램의 판단이 실제로 맞는지는 이 기록이 쌓여야 알 수 있습니다. ⏰ 자동 스캔을 켜 두면 매일 기록됩니다.
 
 [한계 — 꼭 읽어 주세요]
@@ -763,7 +805,10 @@ def selftest():
                 "fy2_analysts": 10, "q_growth": 0.5 if int(u["ticker"][1:]) % 2 == 0 else 0.05, "sector": "Tech",
                 # 국장: 4의 배수 = 매출 +50%(우선) · 그 밖의 짝수 = 매출 -10%(매수 보류)
                 **({"rk_rev_yoy": 0.5 if int(u["ticker"][1:]) % 4 == 0 else -0.1, "rk_op_q": 10.0} if u["ticker"][0] == "K" else {}),
-                **({"fy2_eps": 4.4, "eps_years": [2.0, 3.0, 2.5, 3.0]} if u["ticker"] == "T36" else {})} for u in items}   # T36: 내년 감익 전망
+                **({"fy2_eps": 4.4, "eps_years": [2.0, 3.0, 2.5, 3.0]} if u["ticker"] == "T36" else {}),   # T36: 내년 감익 전망
+                # T38: EPS 를 순이익 ÷ 주식 수로 계산한 종목 · K36: 전환사채 발행 결정(주의)이 있는 우선 종목
+                **({"q_eps_src": "계산"} if u["ticker"] == "T38" else {}),
+                **({"rk_dil_bond": "전환사채 발행 결정(2026-11-26)"} if u["ticker"] == "K36" else {})} for u in items}
             res, prices = ld.run(uni, bench={}, prices=px, fetch_fn=fetch, annual_fn=lambda t: [1.0, 1.2], log=lambda m: None,
                                  stage2_fn=lambda r, today=None: {}, today=dt.date(2026, 12, 10))
             a.out = {"res": res, "prices": prices, "bench": {}, "universe": uni, "warnings": [], "markets": {}}
@@ -789,6 +834,25 @@ def selftest():
             assert any(c[keys.index("fair_show")] != "-" and c[keys.index("fv_gap")].endswith("%") for c in cells), cells[:2]
             assert all(c[keys.index("val_txt")] not in ("", "-") for c in cells), cells[:2]
             assert list(hdf["status"]) == [holdings.SELL, holdings.HOLD] and "RS" in hdf.loc[0, "alerts"], hdf
+            by = res.set_index("ticker")
+            assert by.loc["T38", "q_txt"] == "+50% ·계산" and by.loc["T38", "tier"] == ld.CORE, dict(by.loc["T38"])
+            k36 = by.loc["K36"]
+            assert k36["tier"] == ld.CORE and k36["prio"] and "⚠ 사기 전 확인: 전환사채 발행 결정(2026-11-26)" in k36["todo"], dict(k36)
+            # 추적 탭: 이틀 치 기록 → 종목마다 한 번만 세고, 묶음별 요약이 채워진다
+            picked = res[res["tier"].isin([ld.CORE, ld.RISK])]
+            old = pd.DataFrame({"ticker": picked["ticker"], "name": picked["name"], "market": picked["market"],
+                                "price": [float(prices[t]["Close"].iloc[-31]) for t in picked["ticker"]], "list": picked["pick_list"],
+                                "reason": picked["hold_cats"], "val": picked["val_state"], "caution": picked["caution"]})
+            picks = pd.concat([old.assign(date=str(idx[-31].date())), old.assign(date=str(idx[-30].date()))])
+            summ, det = ld.track(picks, prices, {})
+            a._show_tracking(summ, det)
+            assert len(det) == len(picked) and len(a.t_trd.get_children()) == len(picked), (len(det), len(picked))
+            skeys = [k for k, _, _ in a.t_trs.cols]
+            srow = {a.t_trs.item(i, "values")[skeys.index("묶음")]: a.t_trs.item(i, "values") for i in a.t_trs.get_children()}
+            assert ld.RISK in srow and "🟢 매수 전체" in srow and "매출 감소(국장)" in srow, list(srow)
+            top = srow["🟢 매수 전체"]
+            assert top[skeys.index("20일 건수")] not in ("0", "-") and top[skeys.index("20일 수익률")].endswith("%")
+            assert top[skeys.index("60일 수익률")] == "-" and top[skeys.index("평균 최대 낙폭")].endswith("%"), top
             a.var_find.set("ㅌㅅㅌ38")
             a.find()
             assert a.rowdata[a.t_all][a.t_all.selection()[0]]["ticker"] == "T38"

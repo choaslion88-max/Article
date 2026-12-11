@@ -34,6 +34,8 @@ import re
 import numpy as np
 import pandas as pd
 
+from ydata import REV_ROWS, yoy_pair as _yoy     # 매출 대체 항목 · 1년 전 같은 분기 짝짓기(날짜 기준)
+
 EARN_BLOCK_DAYS = 7           # 실적 발표가 7일 이내 → 매수 보류
 EARN_WARN_DAYS = 14           # 8~14일 → 주의
 SHARES_BLOCK = 0.10           # 주식 수가 1년 새 10% 이상 증가 → 미장: 매수 보류 / 국장: 주의(공시로 확인)
@@ -156,9 +158,10 @@ def raw_fields(info: dict | None, tv: dict | None, stmt: dict | None) -> dict:
         if sd and info.get("lastSplitFactor") and pd.Timestamp(d0) < pd.Timestamp(sd, unit="s") <= pd.Timestamp(d1):
             out["rk_split"] = str(info.get("lastSplitFactor"))
     # 매출 (최근 분기 vs 1년 전 분기)
-    rev = _row(q, "Total Revenue")
-    if rev is not None and len(rev) >= 5 and rev.iloc[-5] > 0:
-        out["rk_rev_yoy"] = float(rev.iloc[-1] / rev.iloc[-5] - 1)
+    rev = _row(q, *REV_ROWS)                                  # Total Revenue 가 비어 오면 Operating Revenue
+    pair = _yoy(rev)
+    if pair and pair[1] > 0:
+        out["rk_rev_yoy"] = float(pair[0] / pair[1] - 1)
     # 영업이익률: 최근 4개 분기 합 / 연간 추이
     op = _row(q, "Operating Income")
     if rev is not None and op is not None:
@@ -167,7 +170,7 @@ def raw_fields(info: dict | None, tv: dict | None, stmt: dict | None) -> dict:
             out["rk_opm_ttm"] = float(both["o"].sum() / both["r"].sum())
     if op is not None and len(op):
         out["rk_op_q"] = float(op.iloc[-1])                   # 최근 분기 영업손익 (부호를 본다)
-    ra, oa = _row(a, "Total Revenue"), _row(a, "Operating Income")
+    ra, oa = _row(a, *REV_ROWS), _row(a, "Operating Income")
     if ra is not None and len(ra) >= 2 and ra.iloc[-2] > 0:
         out["rk_rev_a_yoy"] = float(ra.iloc[-1] / ra.iloc[-2] - 1)    # 직전 회계연도 매출 (분기 자료가 없을 때 쓴다)
     if ra is not None and oa is not None:

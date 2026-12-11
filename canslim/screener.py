@@ -380,23 +380,24 @@ def _fundamentals_yahoo(ticker: str):
     res = {"q_growth": None, "q_eps_note": None, "q_growth_prev": None, "a_growth": None, "a_eps_note": None,
            "ni_q_growth": None, "ni_q_note": None, "ni_a_growth": None, "rev_growth": None,
            "eps_est_growth": None, "inst": None, "name": None, "sector": None,
-           "target_price": None, "fin_src": "Yahoo"}
+           "target_price": None, "fin_src": "Yahoo", "eps_src": None}
     try:
         qs = ydata.q_income(ticker, lz)
-        q = _stmt_row(qs, EPS_KEYS)
-        if q is not None:
-            if len(q) >= 5:
-                res["q_growth"], res["q_eps_note"] = krfin.growth_note(float(q.iloc[-1]), float(q.iloc[-5]))
-            if len(q) >= 6:
-                res["q_growth_prev"] = _growth(q.iloc[-2], q.iloc[-6])
-        n = _stmt_row(qs, NI_KEYS)
-        if n is not None and len(n) >= 5:
-            res["ni_q_growth"], res["ni_q_note"] = krfin.growth_note(float(n.iloc[-1]), float(n.iloc[-5]))
+        # EPS 항목이 없거나 최근 분기만 빠져 있으면 순이익 ÷ 주식 수로 계산한 EPS (Yahoo 가 EPS 를 비워 보내는 때가 있다)
+        q, res["eps_src"] = ydata.eps_series(qs)
+        pair, prev = ydata.yoy_pair(q, 1), ydata.yoy_pair(q, 2)
+        if pair:
+            res["q_growth"], res["q_eps_note"] = krfin.growth_note(*pair)
+        if prev:
+            res["q_growth_prev"] = _growth(*prev)
+        npair = ydata.yoy_pair(_stmt_row(qs, NI_KEYS), 1)
+        if npair:
+            res["ni_q_growth"], res["ni_q_note"] = krfin.growth_note(*npair)
     except Exception:  # noqa: BLE001
         pass
     try:
         ys = ydata.a_income(ticker, lz)
-        a = _stmt_row(ys, EPS_KEYS)
+        a = ydata.eps_series(ys)[0]
         if a is not None:
             vals = [float(x) for x in a.values]
             res["a_growth"], res["a_eps_note"] = krfin.annual_growth(vals), krfin.annual_note(vals)

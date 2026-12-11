@@ -232,9 +232,20 @@ STMT_KEYS = {"DilutedEPS": "Diluted EPS", "BasicEPS": "Basic EPS",
              # 위험 점검용 (같은 요청에 항목만 추가): 매출·영업이익(마진 추이), 현금흐름(이익의 질), 주식 수(희석)
              "TotalRevenue": "Total Revenue", "OperatingIncome": "Operating Income",
              "OperatingCashFlow": "Operating Cash Flow", "FreeCashFlow": "Free Cash Flow",
-             "OrdinarySharesNumber": "Ordinary Shares Number", "DilutedAverageShares": "Diluted Average Shares"}
+             "OrdinarySharesNumber": "Ordinary Shares Number", "DilutedAverageShares": "Diluted Average Shares",
+             # Yahoo 가 EPS·매출 항목을 비워 보내는 때의 대체 항목 (2026-12-10 무렵부터 새로 받는 응답에서 관찰)
+             "OperatingRevenue": "Operating Revenue", "BasicAverageShares": "Basic Average Shares"}
 STMT_VER = 2                   # 항목이 늘면 올린다 — 예전 저장분(항목 부족)은 다시 받는다
+                               # (대체 항목을 더할 때는 올리지 않았다: EPS·매출이 온전한 예전 저장분을 버리지 않으려고)
 STMT_EMPTY_TTL = dc.DAY        # 손익계산서가 없는 종목(ETF·티커 변경)은 하루 동안 다시 묻지 않음
+STMT_PARTIAL_TTL = dc.DAY      # 매출 항목이 통째로 빠진 응답은 하루 뒤 다시 받는다
+
+EPS_ROWS = ("Diluted EPS", "Basic EPS")
+NI_ROWS = ("Net Income Common Stockholders", "Net Income")
+SHARE_ROWS = ("Diluted Average Shares", "Basic Average Shares", "Ordinary Shares Number")
+REV_ROWS = ("Total Revenue", "Operating Revenue")       # 대체 항목은 국장 34종목 전부·미장 40종목 중 34종목에서 같은 값
+EPS_REPORTED, EPS_DERIVED = "보고", "계산"
+YOY_TOL_DAYS = 25              # '1년 전 같은 분기'로 인정하는 날짜 오차 (52·53주 결산 회사)
 
 
 _supported = None              # 묶음 요청을 쓸 수 있는 yfinance 인지 (None = 아직 모름). 안 되면 다시 시도하지 않는다
@@ -292,18 +303,32 @@ def _stmt_request(lz: Lazy):
         js = data.get_raw_json(url)
     except Exception as e:  # noqa: BLE001
         if _status(e) == 404:
-            return {"q": pd.DataFrame(), "a": pd.DataFrame(), "ver": STMT_VER}
+            return {"q": pd.DataFrame(), "a": pd.DataFrame(), "ver": STMT_VER, "alt": 1}
         raise
     res = (js or {}).get("timeseries", {}).get("result") if isinstance(js, dict) else None
     if res is None:
         raise RuntimeError("Yahoo 응답 없음 (요청 제한·일시 차단 가능성)")
-    return {**parse_statements(res), "ver": STMT_VER}
+    return {**parse_statements(res), "ver": STMT_VER, "alt": 1}     # alt = 대체 항목(매출·주식 수)까지 요청한 응답
+
+
+def stmt_partial(v) -> bool:
+    """Yahoo 가 항목을 비워 보낸 응답인가 — 분기 표는 있는데 매출 항목(대체 항목 포함)이 하나도 없으면 그렇게 본다."""
+    q = v.get("q") if isinstance(v, dict) else None
+    return not _empty(q) and not any(k in q.index for k in REV_ROWS)
+
+
+def _stmt_stale(v, saved):
+    """'부분 응답' 저장분은 유효기한이 남았어도 다시 받는다 — 대체 항목을 요청하기 전에 받은 것은 바로,
+    대체 항목까지 요청했는데도 매출이 없던 것은 하루 뒤에."""
+    return stmt_partial(v) and (not v.get("alt") or time.time() - saved > STMT_PARTIAL_TTL)
 
 
 def _stmt_ttl(v):
     q, a = v.get("q"), v.get("a")
     if _empty(q) and _empty(a):
         return STMT_EMPTY_TTL
+    if stmt_partial(v):
+        return STMT_PARTIAL_TTL
     ts = []
     if not _empty(q):
         ts.append(dc.due_ttl(_last_col_date(q)))
@@ -317,7 +342,72 @@ def statements(ticker: str, lz: Lazy | None = None):
     lz = lz or Lazy(ticker)
     # 저장 이름에 버전을 넣는다 — keep 은 '저장할지'만 정하므로, 항목이 늘기 전 저장분을 버리려면 이름이 달라야 한다
     return dc.memo("yahoo_stmt", f"{ticker}@{STMT_VER}", lambda: _call(lambda: _stmt_request(lz)), _stmt_ttl,
-                   keep=lambda v: isinstance(v, dict) and "q" in v)
+                   keep=lambda v: isinstance(v, dict) and "q" in v, stale=_stmt_stale)
+
+
+# ----------------------------------------------------------------------
+# 표에서 값 꺼내기 — EPS 가 없으면 순이익 ÷ 주식 수, 매출이 없으면 대체 항목
+# ----------------------------------------------------------------------
+def stmt_row(stmt, keys):
+    """표에서 keys 중 처음 있는 항목을 숫자 시계열(오래된 → 최신)로. 없으면 None."""
+    if stmt is None or getattr(stmt, "empty", True):
+        return None
+    for key in keys:
+        if key in stmt.index:
+            s = pd.to_numeric(stmt.loc[key], errors="coerce").dropna()
+            if len(s):
+                return s.sort_index()
+    return None
+
+
+def revenue_row(stmt):
+    return stmt_row(stmt, REV_ROWS)
+
+
+def eps_series(stmt):
+    """EPS 시계열(오래된 → 최신)과 출처 ('보고' | '계산'). 없으면 (None, None).
+    Yahoo 가 EPS 항목을 비워 보내거나 최근 분기만 빠뜨릴 때가 있어, 그때는 순이익 ÷ 주식 수로 계산한다.
+    한 시계열 안에서 두 기준을 섞지 않는다 — 계산이면 비교하는 두 분기 모두 계산한 값이다.
+    (검증: 보고된 EPS 가 있는 미장 418종목에서 계산값의 전년비 증가율이 +25% 기준 판정을 바꾼 것은 1종목 —
+     증가율 차이는 중앙 0.5%p, 90%가 6%p 이내. 주식 수는 희석 평균 → 기본 평균 → 기말 보통주 순으로 쓴다.)"""
+    rep = stmt_row(stmt, EPS_ROWS)
+    ni = stmt_row(stmt, NI_ROWS)
+    der = None
+    if ni is not None:
+        for k in SHARE_ROWS:
+            sh = stmt_row(stmt, (k,))
+            if sh is None:
+                continue
+            d = (ni / sh.where(sh > 0)).dropna()
+            if len(d) and (der is None or d.index[-1] > der.index[-1]):
+                der = d                                   # 가장 최근 기간까지 있는 주식 수 항목 (같으면 앞 순서)
+    if rep is None:
+        return (der, EPS_DERIVED) if der is not None else (None, None)
+    if der is not None and _later(der.index[-1], rep.index[-1]):
+        return der, EPS_DERIVED                           # 순이익은 최근 분기까지 있는데 EPS 만 한 분기 늦을 때
+    return rep, EPS_REPORTED
+
+
+def _later(a, b) -> bool:
+    try:
+        return pd.Timestamp(a) > pd.Timestamp(b)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def yoy_pair(s, k: int = 1):
+    """시계열 끝에서 k 번째 값과 그 1년 전 값 (새 값, 옛 값). 짝이 없으면 None.
+    날짜가 있으면 날짜로 맞춘다(중간 분기가 빠져도 엉뚱한 분기와 비교하지 않게). 날짜가 아니면 4칸 앞."""
+    if s is None or len(s) < k + 1:
+        return None
+    idx = s.index
+    if not isinstance(idx, pd.DatetimeIndex):
+        return (float(s.iloc[-k]), float(s.iloc[-k - 4])) if len(s) >= k + 4 else None
+    d1 = idx[-k]
+    gap = [abs((d1 - d).days - 365) for d in idx[:len(idx) - k]]
+    if not gap or min(gap) > YOY_TOL_DAYS:
+        return None
+    return float(s.iloc[-k]), float(s.iloc[gap.index(min(gap))])
 
 
 def q_income(ticker: str, lz: Lazy | None = None):

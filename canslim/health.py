@@ -19,6 +19,7 @@ PRICE_MISSING_MAX = 0.10      # 가격을 못 받은 종목이 10% 넘음
 FETCH_FAILED_MAX = 0.10       # 전망치 조회 실패 10% 넘음
 NO_EST_MAX = {"US": 0.15, "KR": 0.35}   # '전망치 없음' 비율 기준 (국장은 애널리스트 없는 종목이 원래 많음)
 JUMP = 0.15                   # 최근 스캔들(중앙값)보다 15%p 넘게 늘면 급증
+EPS_DERIVED_NOTE = 0.20       # 미장에서 EPS 를 순이익 ÷ 주식 수로 계산한 종목이 20% 넘으면 알림
 STALE_DAYS = 6                # 마지막 가격이 6일(달력) 넘게 오래됨 — 주말·연휴 감안
 US_MIN = 400
 HISTORY_KEEP = 30
@@ -125,6 +126,15 @@ def check(app: str, universe: list[dict], prices: dict | None, res: pd.DataFrame
                 warns.append(f"{label} '전망치 없음' {int(no_est.sum())}/{len(g)}개 ({nr:.0%}) — 평소보다 많음, 데이터 확인 필요")
             elif base is not None and nr - base > JUMP:
                 warns.append(f"{label} '전망치 없음'이 최근 스캔 {base:.0%} → 이번 {nr:.0%}로 급증 — 데이터 확인 필요")
+    # 5) 재무 항목 — Yahoo 가 EPS 를 비워 보내 순이익 ÷ 주식 수로 계산한 종목이 많으면 알린다 (2026-12 부터 관찰)
+    if res is not None and not res.empty and "market" in res and "q_eps_src" in res:
+        g = res[res["market"].map(_region) == "US"]
+        if len(g) >= 20:
+            der = float((g["q_eps_src"] == "계산").mean())
+            stats["US_eps_derived"] = der
+            if der > EPS_DERIVED_NOTE:
+                warns.append(f"미장 {int((g['q_eps_src'] == '계산').sum())}/{len(g)}종목({der:.0%})은 Yahoo 응답에 EPS 항목이 없어 "
+                             "순이익 ÷ 주식 수로 계산한 EPS 를 썼음('·계산' 표시) — 보고된 EPS 와 판정이 달라지는 경우는 드묾(418종목 중 1종목)")
     if save:
         stats["warnings"] = len(warns)
         _save_history(app, stats)
