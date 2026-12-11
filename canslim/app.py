@@ -1245,8 +1245,9 @@ def selftest():
                 a.nb.select(a.bt_tab)
             except Exception:  # noqa: BLE001
                 errs.append(traceback.format_exc())
+            finally:
+                a.after(600, a.destroy)     # 점검이 끝난 뒤에 닫는다 (미리 걸어 둔 시간에 닫으면 느린 PC 에서 점검 도중 창이 닫힌다)
         a.after(400, fill)
-        a.after(1500, a.destroy)
         a.mainloop()
         if errs:
             raise RuntimeError(errs[0])

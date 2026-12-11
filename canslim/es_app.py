@@ -759,8 +759,9 @@ def selftest():
                 fill()
             except Exception:  # noqa: BLE001  (Tk 콜백 안의 오류는 밖으로 안 나오므로 직접 잡는다)
                 errs.append(traceback.format_exc())
+            finally:
+                a.after(600, a.destroy)     # 점검이 끝난 뒤에 닫는다 (미리 걸어 둔 시간에 닫으면 느린 PC 에서 점검 도중 창이 닫힌다)
         a.after(400, safe_fill)
-        a.after(2500, a.destroy)
         a.mainloop()
         if errs:
             raise RuntimeError(errs[0])
