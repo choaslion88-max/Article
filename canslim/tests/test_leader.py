@@ -412,6 +412,9 @@ def test_revenue_rule_skips_us_and_financials():
     us = ld.judge(_r(rk_rev_yoy=-0.1, rk_op_q=-5.0, sector="Technology"))
     assert us["tier"] == ld.CORE and us["prio"] is False and us["todo"] == "매수 대상 — 여러 종목에 나눠서" and us["rev_txt"] == "-10%"
     assert ld.judge(_r(rk_rev_yoy=0.6))["prio"] is False
+    assert ld.judge(_r(rk_rev_yoy=0.1496))["rev_txt"] == "+15%"                        # 미장은 우선 기준이 없으니 그냥 반올림
+    assert ld.judge(_r(rk_rev_yoy=0.19, sector="Financial Services"))["rev_txt"] == "+19%"
+    assert ld.judge(_kr(rk_rev_yoy=0.1496))["rev_txt"] == "+14.9%"                     # 국장: +15% 로 보이지 않게
     # 금융업(증권·보험·투자지주): '매출'에 평가이익이 섞인다 → 보류도 우선도 적용하지 않는다 (실데이터: SK스퀘어 매출 +170%)
     fin = ld.judge(_r(market="KOSPI", rs=88, sector="Financial Services", rk_rev_yoy=1.7))
     assert fin["tier"] == ld.CORE and fin["prio"] is False and fin["rev_txt"] == "+170% · 금융업(기준 제외)"
