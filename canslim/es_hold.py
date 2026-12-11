@@ -27,6 +27,8 @@ COLS = [
 ]
 LEFT = {"status", "name", "alerts", "ei_verdict", "memo", "stop_txt"}
 TAGS = {holdings.SELL: "sell", holdings.WATCH: "watch", holdings.HOLD: "hold", holdings.NODATA: "nodata"}
+COPY_ABOUT = ("내용: 내가 보유한 종목의 점검 결과 — 매수가·현재가·수익률과 매도 검토·주의 신호. "
+              "신호는 스크리너 기준에 따른 점검이고 매도 추천이 아닙니다. 수치는 스캔한 시점 기준입니다.")
 INTRO = ("산 종목을 넣어 두면 스캔할 때마다(⏰ 자동 스캔 포함) 매도·주의 신호를 점검합니다.   "
          "🔴 매도 검토 = 손절가 이탈 · 전망치가 꺾이는 중   "
          "🟡 주의 = 촉매 부정 신호 · 적정가치 도달 · 200일선/50일선 아래 · 실적 발표 임박 · 위험 점검 사유\n"
@@ -63,7 +65,7 @@ class HoldingsPanel(ttk.Frame):
     주도주 스크리너는 보유 목록 파일·점검 규칙·칸이 달라서 load/save/evaluate/cols/intro 를 따로 넘긴다."""
 
     def __init__(self, parent, host, *, load=None, save=None, evaluate=None, cols=None, intro=None, left=None,
-                 stop_hint=None, detail_label="🔎 두 전략 판정 보기"):
+                 stop_hint=None, detail_label="🔎 두 전략 판정 보기", copy_app=""):
         super().__init__(parent)
         self.host = host
         self.load_items = load or holdings.load
@@ -74,6 +76,7 @@ class HoldingsPanel(ttk.Frame):
         self.intro = intro or INTRO
         self.stop_hint = stop_hint or f"손절가 (선택 — 비우면 매수가 −{holdings.DEFAULT_STOP:.0%})"
         self.detail_label = detail_label
+        self.copy_app = copy_app                      # 복사한 글 맨 위에 적을 프로그램 이름
         self.rows: dict = {}
         self.df = pd.DataFrame()
         self._build()
@@ -93,7 +96,7 @@ class HoldingsPanel(ttk.Frame):
         ttk.Label(self, text=self.intro, foreground="#555", padding=(8, 2, 8, 4), justify="left").pack(fill="x")
         frame = ttk.Frame(self)
         frame.pack(fill="both", expand=True, padx=8, pady=(0, 6))
-        tree = ttk.Treeview(frame, columns=[c[0] for c in self.cols], show="headings", selectmode="browse")
+        tree = ttk.Treeview(frame, columns=[c[0] for c in self.cols], show="headings")
         for key, title, w in self.cols:
             tree.heading(key, text=title)
             tree.column(key, width=w, minwidth=40, anchor="w" if key in self.left else "center", stretch=False)
@@ -110,6 +113,7 @@ class HoldingsPanel(ttk.Frame):
         tree.tag_configure("hold", background="#eefaf0")
         tree.tag_configure("nodata", foreground="#777")
         tree.bind("<Double-1>", lambda e: self._detail())
+        uitable.enable_copy(tree, self.copy_app, COPY_ABOUT, self.host.log)
         self.tree = tree
 
     # ------------------------------------------------------------------ 표
@@ -140,8 +144,7 @@ class HoldingsPanel(ttk.Frame):
         return self.show(self.host.out)
 
     def _sel(self):
-        s = self.tree.selection()
-        return self.rows.get(s[0]) if s else None
+        return self.rows.get(uitable.pick(self.tree))        # 여러 행을 골랐으면 마지막에 누른 행
 
     def _chart(self):
         r = self._sel()

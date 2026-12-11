@@ -178,7 +178,7 @@ class App(tk.Tk):
         self.inf = ei_app.InflectionPanel(self.nb, self)
         self.nb.add(self.mom, text="  📊 실적 모멘텀 (전망치 상향)  ")
         self.nb.add(self.inf, text="  🚀 실적 변곡점 (미래 이익·촉매)  ")
-        self.hold = es_hold.HoldingsPanel(self.nb, self)
+        self.hold = es_hold.HoldingsPanel(self.nb, self, copy_app=COPY_APP)
         self.nb.add(self.hold, text="  💼 보유 종목 (매도 점검)  ")
 
         c = self.inf.cfg                                   # 종목 범위는 변곡점 설정(중형·소형주 포함)을 기준으로
@@ -208,8 +208,11 @@ class App(tk.Tk):
         self.menu.add_command(label="📈 차트 보기", command=self._chart)
         self.menu.add_command(label="🔎 야후 애널리스트 전망 페이지", command=lambda: self._web("yahoo"))
         self.menu.add_command(label="🌐 네이버금융 / Finviz", command=lambda: self._web("home"))
+        self.menu.add_separator()
+        self.menu.add_command(label="📋 선택한 종목 복사 (Ctrl+C)", command=lambda: self.t_combo.copy_selection())
         self.log("스캔 한 번으로 실적 모멘텀(전망치 상향)과 실적 변곡점(미래 이익·촉매)을 함께 계산합니다. "
                  "종목 더블클릭 = 차트·상세, 오른쪽 클릭 = 메뉴, 🔎 종목 검색(Ctrl+F) = 종목명·코드·초성으로 찾기.")
+        self.log("여러 종목을 고른 뒤(Ctrl+클릭·Shift+클릭, 전체는 Ctrl+A) Ctrl+C → Claude·ChatGPT 나 엑셀에 붙여 넣을 수 있게 복사됩니다.")
         self.log("※ 투자 참고용이며 투자 권유가 아닙니다. 점수·등급 기준은 검증된 값이 아니고, 촉매는 키워드로 찾으므로 원문을 확인하세요.")
 
     def _combo_tab(self):
@@ -241,6 +244,7 @@ class App(tk.Tk):
         tree.tag_configure("us", background="#f0f6ff")
         tree.bind("<Double-1>", lambda e: self._chart())
         tree.bind("<Button-3>", self._popup)
+        uitable.enable_copy(tree, COPY_APP, COPY_ABOUT, self.log)
         self.t_combo = tree
         return f
 
@@ -281,14 +285,13 @@ class App(tk.Tk):
 
     # ------------------------------------------------------------------ 종합 탭: 메뉴·차트
     def _sel(self):
-        s = self.t_combo.selection()
-        return self.rows.get(s[0]) if s else None
+        return self.rows.get(uitable.pick(self.t_combo))
 
     def _popup(self, e):
         iid = self.t_combo.identify_row(e.y)
         if not iid or iid not in self.rows:
             return
-        self.t_combo.selection_set(iid)
+        uitable.menu_row(self.t_combo, iid)
         self.menu.tk_popup(e.x_root, e.y_root)
 
     def _web(self, kind):
@@ -584,6 +587,9 @@ class App(tk.Tk):
             nb.add(t, text=f"  {title}  ")
 
 
+COPY_APP = "실적 스크리너"
+COPY_ABOUT = ("내용: 실적 변곡점(무엇을 살지)과 실적 모멘텀(지금 사도 되는지) 판정을 종목마다 나란히 묶은 종합 판단. 새로 검증한 점수가 아님. 이 표는 스크리너의 조건 충족 여부를 정리한 것이고 매수 추천이 아닙니다. 수치는 스캔한 시점 기준입니다.")
+
 HELP = f"""[이 프로그램] 실적 모멘텀 스크리너와 실적 변곡점 스크리너를 하나로 합친 프로그램입니다.
  '▶ 스캔 시작' 한 번으로 같은 종목 목록·가격·애널리스트 전망치를 한 번만 받아 두 전략을 함께 계산합니다.
 
@@ -642,6 +648,13 @@ HELP = f"""[이 프로그램] 실적 모멘텀 스크리너와 실적 변곡점 
 
 [종목 범위] 상단에서 국장(시총 상위 N)·미장(S&P500, +나스닥100, +중형주 S&P400, +소형주 S&P600)을 고릅니다.
  두 전략이 같은 목록을 씁니다. 변곡점의 '📡 이벤트 먼저 찾기'로 추가된 목록 밖 종목은 변곡점에만 나옵니다.
+
+[📋 복사 — AI 에게 물어보거나 엑셀로 옮길 때]
+ · 표에서 종목을 고른 뒤 Ctrl+C. 여러 개는 Ctrl+클릭(하나씩 추가)·Shift+클릭(사이 전부), 전체는 Ctrl+A. 오른쪽 클릭 메뉴의 '📋 선택한 종목 복사'도 같습니다.
+ · 복사되는 글: 맨 위 줄 = 어느 프로그램·어느 탭의 몇 종목인지, 둘째 줄 = 무슨 내용인지와 용어 풀이, 셋째 줄 = 열 제목, 그 아래 종목마다 한 줄.
+   칸 사이는 탭이라 Claude·ChatGPT 대화창에 붙여 넣어도 읽히고, 엑셀에 붙이면 칸대로 들어갑니다. 화면에서 잘려 보이는 긴 글도 전부 들어갑니다.
+ · 순서는 화면에 보이는 순서(정렬한 그대로)입니다. 💼 보유 종목·📈 추적 표에서도 됩니다.
+ · AI 의 답은 이 표의 숫자를 다시 읽은 것입니다. 최신 공시·뉴스·주가는 직접 확인하세요.
 
 [🔎 종목 검색] 상단 검색창(Ctrl+F)에 종목명·코드·티커·초성을 넣고 Enter.
  · 찾는 방법: 종목명 일부(삼성, 전자) · 국장 종목코드(005930) · 미장 티커(NVDA, BRK.B) · 영문 회사명(nvidia) · 초성(ㅅㅅㅈㅈ)
@@ -732,7 +745,14 @@ def selftest():
             assert len(a.hold.tree.get_children()) == 2 and list(hdf["status"]) == [holdings.SELL, holdings.NODATA], hdf
             assert "손절가" in hdf.loc[0, "alerts"] and holdings.summary(hdf).startswith("💼 보유 2종목")
             a.nb.select(a.hold)
-        errs = []
+            # 복사: 종합 표 · 모멘텀 표 · 변곡점 표 · 보유 종목 표
+            logtxt = lambda: a.log_txt.get("1.0", "end")  # noqa: E731
+            notes.append(uitable.selftest_copy(a.t_combo, COPY_APP, logtxt))
+            notes.append(uitable.selftest_copy(a.mom.t_all, em_app.COPY_APP, logtxt))
+            notes.append(uitable.selftest_copy(a.hold.tree, COPY_APP, logtxt))
+            if len(a.inf.t_q.get_children()) >= 2:
+                notes.append(uitable.selftest_copy(a.inf.t_q, ei_app.COPY_APP, logtxt))
+        errs, notes = [], []
 
         def safe_fill():
             try:
@@ -745,7 +765,7 @@ def selftest():
         if errs:
             raise RuntimeError(errs[0])
         with open("selftest_es.log", "w", encoding="utf-8") as f:
-            f.write("OK\n")
+            f.write("OK\n" + "".join(n + "\n" for n in notes))
         os._exit(0)
     except Exception:  # noqa: BLE001
         with open("selftest_es.log", "w", encoding="utf-8") as f:

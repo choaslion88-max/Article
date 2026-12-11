@@ -238,7 +238,7 @@ class App(tk.Tk):
         self.hold = es_hold.HoldingsPanel(
             self.nb, self, load=lambda: holdings.load(ld.holdings_path()),
             save=lambda items: holdings.save(items, ld.holdings_path()), evaluate=ld.evaluate_holdings,
-            cols=HOLD_COLS, intro=HOLD_INTRO, left=HOLD_LEFT, stop_hint="손절가 (선택 — 비워 두면 RS 기준으로만 점검)",
+            cols=HOLD_COLS, intro=HOLD_INTRO, left=HOLD_LEFT, stop_hint="손절가 (선택 — 비워 두면 RS 기준으로만 점검)", copy_app=COPY_APP,
             detail_label="🔎 전체 표에서 판단 사유 보기")
         self.nb.add(self.hold, text="  💼 보유 종목 (매도 점검)  ")
         self.nb.add(self._trk_tab(), text="  📈 추적 (매수 판단의 이후 성과)  ")
@@ -253,8 +253,11 @@ class App(tk.Tk):
         self.menu.add_separator()
         self.menu.add_command(label="🔎 야후 실적·전망 페이지", command=lambda: self._web(self._mt, "yahoo"))
         self.menu.add_command(label="🌐 네이버금융 / Finviz", command=lambda: self._web(self._mt, "home"))
+        self.menu.add_separator()
+        self.menu.add_command(label="📋 선택한 종목 복사 (Ctrl+C)", command=lambda: self._mt.copy_selection())
         self._mt = None
         self.log("RS(주가 강도)와 실적 성장이 함께 있는 종목에 🟢 매수 / ⏸ 매수 보류 / 👀 관찰 / ✖ 매수 아님 을 매깁니다. 종목 더블클릭 = 차트, 오른쪽 클릭 = 메뉴(보유 종목에 추가), Ctrl+F = 종목 찾기.")
+        self.log("여러 종목을 고른 뒤(Ctrl+클릭·Shift+클릭, 전체는 Ctrl+A) Ctrl+C → Claude·ChatGPT 나 엑셀에 붙여 넣을 수 있게 복사됩니다.")
         self.log("※ 투자 참고용이며 투자 권유가 아닙니다. 과거 4년 검증 결과이고 앞으로도 통한다는 보장은 없습니다 — 📊 검증 근거 탭의 한계를 꼭 읽어 보세요.")
 
     def _trk_tab(self):
@@ -302,6 +305,7 @@ class App(tk.Tk):
         tree.bind("<Button-3>", lambda e, t=tree: self._popup(e, t))
         tree.cols = cols
         self.rowdata[tree] = {}
+        uitable.enable_copy(tree, COPY_APP, COPY_ABOUT, self.log)
         return tree
 
     def _sort(self, tree, col, rev):
@@ -343,13 +347,12 @@ class App(tk.Tk):
         iid = tree.identify_row(e.y)
         if not iid or iid not in self.rowdata.get(tree, {}) or tree in (self.t_trs, self.t_trd):
             return
-        tree.selection_set(iid)
+        uitable.menu_row(tree, iid)
         self._mt = tree
         self.menu.tk_popup(e.x_root, e.y_root)
 
     def _sel(self, tree):
-        s = tree.selection() if tree else ()
-        return self.rowdata.get(tree, {}).get(s[0]) if s else None
+        return self.rowdata.get(tree, {}).get(uitable.pick(tree))
 
     def _web(self, tree, kind):
         r = self._sel(tree)
@@ -669,6 +672,9 @@ class App(tk.Tk):
         t.pack(fill="both", expand=True, padx=8, pady=8)
 
 
+COPY_APP = "주도주 스크리너"
+COPY_ABOUT = ("내용: 주가 강도(RS)와 실적 성장 조건으로 종목마다 매긴 매수 판단. 🟢 매수 = 미장 RS 90↑ / 국장 RS 80~94 이면서 분기 EPS 전년비 +25%↑(또는 흑자 전환) · ⏸ 매수 보류 = 조건은 맞지만 확인할 것이 있음 · RS = 같은 시장 종목 중 최근 12개월 수익률 순위(1~99) · 적정가 = 내년 EPS 전망 × 같은 업종 PER 중앙값(검증되지 않은 참고값). 이 표는 스크리너의 조건 충족 여부를 정리한 것이고 매수 추천이 아닙니다. 수치는 스캔한 시점 기준입니다.")
+
 HELP = f"""[이 프로그램] 주가가 강하면서(RS) 실적이 실제로 크게 늘고 있는 종목에 '매수 / 매수 보류 / 관찰 / 매수 아님'을 매깁니다.
  CAN SLIM 스크리너·실적 스크리너와 따로 돌아가는 세 번째 프로그램이고, 과거 데이터로 확인한 규칙만 판단에 씁니다.
 
@@ -758,6 +764,13 @@ HELP = f"""[이 프로그램] 주가가 강하면서(RS) 실적이 실제로 크
 
 [🔍 전체 종목 탭] 모든 종목의 판단과 그 이유(✖ 매수 아님 포함)를 보여 줍니다. Ctrl+F 로 종목을 찾으면 이 표에서 그 줄로 갑니다
  (종목명·코드·티커·초성, 같은 검색어로 다시 Enter = 다음 종목).
+
+[📋 복사 — AI 에게 물어보거나 엑셀로 옮길 때]
+ · 표에서 종목을 고른 뒤 Ctrl+C. 여러 개는 Ctrl+클릭(하나씩 추가)·Shift+클릭(사이 전부), 전체는 Ctrl+A. 오른쪽 클릭 메뉴의 '📋 선택한 종목 복사'도 같습니다.
+ · 복사되는 글: 맨 위 줄 = 어느 프로그램·어느 탭의 몇 종목인지, 둘째 줄 = 무슨 내용인지와 용어 풀이, 셋째 줄 = 열 제목, 그 아래 종목마다 한 줄.
+   칸 사이는 탭이라 Claude·ChatGPT 대화창에 붙여 넣어도 읽히고, 엑셀에 붙이면 칸대로 들어갑니다. 화면에서 잘려 보이는 긴 글도 전부 들어갑니다.
+ · 순서는 화면에 보이는 순서(정렬한 그대로)입니다. 💼 보유 종목·📈 추적 표에서도 됩니다.
+ · AI 의 답은 이 표의 숫자를 다시 읽은 것입니다. 최신 공시·뉴스·주가는 직접 확인하세요.
 
 [📈 추적] 스캔할 때마다 🟢 매수·⏸ 매수 보류 종목을 기록하고, 이후 성과를 같은 기간 지수와 비교합니다.
  · 같은 종목이 며칠째 매수(또는 보류)로 이어지면 처음 뽑힌 날 한 번만 셉니다. 빠졌다가 다시 들어오거나 매수 ↔ 보류가 바뀌면 새로 셉니다.
@@ -856,10 +869,22 @@ def selftest():
             a.var_find.set("ㅌㅅㅌ38")
             a.find()
             assert a.rowdata[a.t_all][a.t_all.selection()[0]]["ticker"] == "T38"
+            # 복사: 여러 종목을 고르고 Ctrl+C → 맨 위 '무슨 표인지' + 열 제목 + 종목마다 한 줄(칸 사이 탭)
+            logtxt = lambda: a.log_txt.get("1.0", "end")  # noqa: E731
+            notes.append(uitable.selftest_copy(a.t_cand, COPY_APP, logtxt))
+            head = uitable.selection_text(a.t_cand, COPY_APP, COPY_ABOUT)[0].splitlines()
+            assert "🟢 매수 판단" in head[0] and head[1].startswith("내용:") and head[2].split("\t")[0] == CAND_COLS[0][1], head[:3]
+            a.t_all.selection_set(a.t_all.get_children()[:3])          # 우클릭: 고른 여러 행 안이면 선택을 지우지 않는다
+            third = a.t_all.get_children()[2]
+            uitable.menu_row(a.t_all, third)
+            assert len(a.t_all.selection()) == 3 and a._sel(a.t_all) is a.rowdata[a.t_all][third]
+            uitable.menu_row(a.t_all, a.t_all.get_children()[5])
+            assert len(a.t_all.selection()) == 1
+            notes.append(uitable.selftest_copy(a.hold.tree, COPY_APP, logtxt))
             a.chart_ticker("T38")
             for i in range(5):
                 a.nb.select(i)
-        errs = []
+        errs, notes = [], []
 
         def safe():
             try:
@@ -872,7 +897,7 @@ def selftest():
         if errs:
             raise RuntimeError(errs[0])
         with open("selftest_ld.log", "w", encoding="utf-8") as f:
-            f.write("OK\n")
+            f.write("OK\n" + "".join(n + "\n" for n in notes))
         os._exit(0)
     except Exception:  # noqa: BLE001
         with open("selftest_ld.log", "w", encoding="utf-8") as f:

@@ -213,6 +213,8 @@ class InflectionPanel(ttk.Frame):
         self.menu.add_command(label="🏛 공시 (SEC / DART)", command=lambda: self._web(self._mt, "filing"))
         self.menu.add_command(label="🔎 야후 애널리스트 전망", command=lambda: self._web(self._mt, "yahoo"))
         self.menu.add_command(label="🌐 네이버금융 / Finviz", command=lambda: self._web(self._mt, "home"))
+        self.menu.add_separator()
+        self.menu.add_command(label="📋 선택한 종목 복사 (Ctrl+C)", command=lambda: self._mt.copy_selection())
         self._mt = None
 
     def _ai_label(self):
@@ -300,6 +302,7 @@ class InflectionPanel(ttk.Frame):
             tree.bind("<Button-3>", lambda e, t=tree: self._popup(e, t))
         tree.cols = cols
         self.rowdata[tree] = {}
+        uitable.enable_copy(tree, COPY_APP, COPY_ABOUT, self.log)
         return tree
 
     def _sort(self, tree, col, rev):
@@ -364,13 +367,12 @@ class InflectionPanel(ttk.Frame):
         iid = tree.identify_row(e.y)
         if not iid or iid not in self.rowdata.get(tree, {}):
             return
-        tree.selection_set(iid)
+        uitable.menu_row(tree, iid)
         self._mt = tree
         self.menu.tk_popup(e.x_root, e.y_root)
 
     def _sel(self, tree):
-        s = tree.selection() if tree else ()
-        return self.rowdata.get(tree, {}).get(s[0]) if s else None
+        return self.rowdata.get(tree, {}).get(uitable.pick(tree))
 
     def _web(self, tree, kind):
         r = self._sel(tree)
@@ -670,6 +672,9 @@ class InflectionPanel(ttk.Frame):
             pd.DataFrame(ev).to_csv(os.path.join(folder, f"실적변곡점_촉매근거_{stamp}.csv"), index=False, encoding="utf-8-sig")
         return path
 
+
+COPY_APP = "실적 스크리너 (실적 변곡점)"
+COPY_ABOUT = ("내용: 앞으로 이익이 크게 늘 촉매가 있고 현재가가 적정가보다 낮은 종목 후보. 적정가 = 내년 EPS 전망 × 같은 업종 PER(참고값) · 판정 기준은 실제 수익률로 검증되지 않았음. 이 표는 스크리너의 조건 충족 여부를 정리한 것이고 매수 추천이 아닙니다. 수치는 스캔한 시점 기준입니다.")
 
 HELP = """[무엇을 찾나] 이미 돈을 잘 버는 기업이 아니라, 앞으로 돈을 많이 벌 수밖에 없는 '구체적인 계기'가 있는데
 시장이 그 규모를 과소평가하는 기업 — 예: GTA6 출시 6~12개월 전의 테이크투.

@@ -309,6 +309,7 @@ class App(tk.Tk):
         self.log_txt = tk.Text(logf, height=6, state="disabled", bg="#f6f6f6")
         self.log_txt.pack(fill="x")
         self.log("종목 더블클릭 = 차트(피벗·매수구간·손절선), 오른쪽 클릭 = 메뉴(관심종목 추가·네이버/Finviz).")
+        self.log("여러 종목을 고른 뒤(Ctrl+클릭·Shift+클릭, 전체는 Ctrl+A) Ctrl+C → Claude·ChatGPT 나 엑셀에 붙여 넣을 수 있게 복사됩니다.")
         self.log("※ 투자 참고용이며 투자 권유가 아닙니다. 백테스트 탭에서 신호의 과거 성과를 꼭 확인하세요.")
 
         self.menu = tk.Menu(self, tearoff=0)
@@ -320,6 +321,8 @@ class App(tk.Tk):
         self.menu.add_separator()
         self.menu.add_command(label="💰 내 매수가 입력 (보유 등록)", command=lambda: self._set_buy_price(self._menu_tree))
         self.menu.add_command(label="↩ 보유 해제 (매수가 삭제)", command=lambda: self._set_buy_price(self._menu_tree, clear=True))
+        self.menu.add_separator()
+        self.menu.add_command(label="📋 선택한 종목 복사 (Ctrl+C)", command=lambda: self._menu_tree.copy_selection())
         self._menu_tree = None
 
     def _build_bt_tab(self):
@@ -381,8 +384,9 @@ class App(tk.Tk):
         tree.tag_configure("loss", foreground="#2471a3")
         tree.bind("<Double-1>", lambda e, t=tree: self._chart(t))
         tree.bind("<Button-3>", lambda e, t=tree: self._popup(e, t))
-        self.rowdata[tree] = {}
         tree.cols = cols
+        self.rowdata[tree] = {}
+        uitable.enable_copy(tree, COPY_APP, COPY_ABOUT, self.log)
         return tree
 
     def _sort(self, tree, col, rev):
@@ -465,13 +469,12 @@ class App(tk.Tk):
         iid = tree.identify_row(event.y)
         if not iid or iid not in self.rowdata.get(tree, {}):
             return
-        tree.selection_set(iid)
+        uitable.menu_row(tree, iid)
         self._menu_tree = tree
         self.menu.tk_popup(event.x_root, event.y_root)
 
     def _selected(self, tree):
-        sel = tree.selection() if tree else ()
-        return self.rowdata.get(tree, {}).get(sel[0]) if sel else None
+        return self.rowdata.get(tree, {}).get(uitable.pick(tree))
 
     def _web(self, tree):
         row = self._selected(tree)
@@ -1119,6 +1122,9 @@ class App(tk.Tk):
         txt.pack(fill="both", expand=True, padx=8, pady=8)
 
 
+COPY_APP = "CAN SLIM 스크리너"
+COPY_ABOUT = ("내용: CAN SLIM(분기·연간 실적, 신고가, 거래량, 주도주, 수급, 시장) 점수와 매수 시점 판단. RS = 같은 시장 종목 중 최근 12개월 수익률 순위(1~99) · 피벗 = 돌파 기준가 · 점수는 순위 정렬용이고 수익과의 관계는 검증되지 않았음. 이 표는 스크리너의 조건 충족 여부를 정리한 것이고 매수 추천이 아닙니다. 수치는 스캔한 시점 기준입니다.")
+
 HELP = """[🎯 매수 시점 탭]
  🟢 지금 매수! = 아래 조건을 모두 충족
    ① 베이스(바닥 다지기, 5주↑)의 피벗을 최근 10일 안에 종가로 처음 돌파
@@ -1195,6 +1201,13 @@ HELP = """[🎯 매수 시점 탭]
  수수료·세금·슬리피지 반영 여부를 고를 수 있음. 조건별·패턴별·연도별 승률과 지수 대비 초과수익.
  생존편향·실적(C·A) 미반영 → 실제보다 좋게 나올 수 있음
 
+[📋 복사 — AI 에게 물어보거나 엑셀로 옮길 때]
+ · 표에서 종목을 고른 뒤 Ctrl+C. 여러 개는 Ctrl+클릭(하나씩 추가)·Shift+클릭(사이 전부), 전체는 Ctrl+A. 오른쪽 클릭 메뉴의 '📋 선택한 종목 복사'도 같습니다.
+ · 복사되는 글: 맨 위 줄 = 어느 프로그램·어느 탭의 몇 종목인지, 둘째 줄 = 무슨 내용인지와 용어 풀이, 셋째 줄 = 열 제목, 그 아래 종목마다 한 줄.
+   칸 사이는 탭이라 Claude·ChatGPT 대화창에 붙여 넣어도 읽히고, 엑셀에 붙이면 칸대로 들어갑니다. 화면에서 잘려 보이는 긴 글도 전부 들어갑니다.
+ · 순서는 화면에 보이는 순서(정렬한 그대로)입니다. 💼 보유 종목·📈 추적 표에서도 됩니다.
+ · AI 의 답은 이 표의 숫자를 다시 읽은 것입니다. 최신 공시·뉴스·주가는 직접 확인하세요.
+
 ※ 이 프로그램은 '매수 추천기'가 아니라 CAN SLIM 규칙에 맞는 '매수 기회 탐지기'입니다.
   투자 참고용이며 투자 권유가 아닙니다. 데이터 지연·누락이 있을 수 있습니다."""
 
@@ -1215,7 +1228,7 @@ def selftest():
         buypoint.analyze(df, "KR", df["Close"])
         os.environ.setdefault("APPDATA", os.getcwd())
         a = App()
-        errs = []
+        errs, notes = [], []
 
         def fill():                                    # 🏅 RS 90↑ 탭이 채워지는지 (Tk 콜백 안의 오류는 직접 잡는다)
             try:
@@ -1227,6 +1240,7 @@ def selftest():
                 rdf = buypoint.rs90_table(rows)
                 a._fill(a.tree_rs90, rdf)
                 assert len(a.tree_rs90.get_children()) == 3 and list(rdf["rs90_order"]) == [0, 1, 4]
+                notes.append(uitable.selftest_copy(a.tree_rs90, COPY_APP, lambda: a.log_txt.get("1.0", "end")))   # 여러 종목 고르고 Ctrl+C
                 a.nb.select(a.tree_rs90.master)
                 a.nb.select(a.bt_tab)
             except Exception:  # noqa: BLE001
@@ -1237,7 +1251,7 @@ def selftest():
         if errs:
             raise RuntimeError(errs[0])
         with open("selftest.log", "w", encoding="utf-8") as f:
-            f.write("OK\n")
+            f.write("OK\n" + "".join(n + "\n" for n in notes))
         os._exit(0)
     except Exception:  # noqa: BLE001
         with open("selftest.log", "w", encoding="utf-8") as f:

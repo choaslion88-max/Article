@@ -280,6 +280,8 @@ class MomentumPanel(ttk.Frame):
         self.menu.add_command(label="📈 차트 보기", command=lambda: self._chart(self._mt))
         self.menu.add_command(label="🔎 야후 애널리스트 전망 페이지", command=lambda: self._web(self._mt, "yahoo"))
         self.menu.add_command(label="🌐 네이버금융 / Finviz", command=lambda: self._web(self._mt, "home"))
+        self.menu.add_separator()
+        self.menu.add_command(label="📋 선택한 종목 복사 (Ctrl+C)", command=lambda: self._mt.copy_selection())
         self._mt = None
 
     def _val_tab(self):
@@ -348,6 +350,7 @@ class MomentumPanel(ttk.Frame):
         tree.bind("<Button-3>", lambda e, t=tree: self._popup(e, t))
         tree.cols = cols
         self.rowdata[tree] = {}
+        uitable.enable_copy(tree, COPY_APP, COPY_ABOUT, self.log)
         return tree
 
     def _sort(self, tree, col, rev):
@@ -402,13 +405,12 @@ class MomentumPanel(ttk.Frame):
         iid = tree.identify_row(e.y)
         if not iid or iid not in self.rowdata.get(tree, {}):
             return
-        tree.selection_set(iid)
+        uitable.menu_row(tree, iid)
         self._mt = tree
         self.menu.tk_popup(e.x_root, e.y_root)
 
     def _sel(self, tree):
-        s = tree.selection() if tree else ()
-        return self.rowdata.get(tree, {}).get(s[0]) if s else None
+        return self.rowdata.get(tree, {}).get(uitable.pick(tree))
 
     def _web(self, tree, kind):
         r = self._sel(tree)
@@ -579,6 +581,9 @@ class MomentumPanel(ttk.Frame):
         enrich(self.res).drop(columns=["aaii_checks"], errors="ignore").to_csv(path, index=False, encoding="utf-8-sig")
         return path
 
+
+COPY_APP = "실적 스크리너 (실적 모멘텀)"
+COPY_ABOUT = ("내용: 애널리스트 EPS 전망치 상향을 중심으로 매긴 점수·등급(S·A·B·C)과 매수 타이밍. 등급 기준은 실제 수익률로 검증되지 않았음. 이 표는 스크리너의 조건 충족 여부를 정리한 것이고 매수 추천이 아닙니다. 수치는 스캔한 시점 기준입니다.")
 
 HELP = """[✅ AAII 5% 상향 — 미국개인투자자협회(AAII) '실적 전망치 5% 상향' 전략]
  ① 올해(FY1)·내년(FY2) 컨센서스 EPS가 30일 전보다 각각 +5% 이상
