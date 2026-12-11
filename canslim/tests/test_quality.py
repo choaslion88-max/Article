@@ -48,6 +48,9 @@ def test_raw_fields_from_yahoo():
     assert abs(f["rk_shares_yoy"] - 0.15) < 1e-9 and abs(f["rk_rev_yoy"] + 0.1) < 1e-9
     assert abs(f["rk_opm_ttm"] - 5.0 / 45) < 1e-9 and f["rk_opm_hist"] == [0.1, 0.1, 0.1, 0.1]
     assert f["rk_ocf"] == -50.0 and f["rk_ni"] == 100.0
+    assert f["rk_op_q"] == 1.4 and abs(f["rk_rev_a_yoy"] - (130 / 120 - 1)) < 1e-9      # 최근 분기 영업손익 · 직전 연도 매출 증가율
+    loss = ql.raw_fields({}, {}, _stmt((100,) * 5, (10, 11, 12, 13, 14), (1, 1, 1, 1, -0.5)))
+    assert loss["rk_op_q"] == -0.5 and loss["rk_opm_ttm"] > 0                           # 최근 분기만 적자 (4개 분기 합은 흑자)
     assert ql.raw_fields(None, None, None) == {} and ql.raw_fields({}, {}, {"q": pd.DataFrame(), "a": pd.DataFrame()}) == {}
 
 

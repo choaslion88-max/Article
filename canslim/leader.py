@@ -50,8 +50,12 @@ PEAK_DROP = 0.05              # 내년 EPS 전망이 올해 전망보다 5% 넘�
 #                               (과거 전망치가 없어 이 기준 자체는 검증하지 못했다. '실제로 이익이 꺾인 종목'이 부진했다는 것만 사후 확인)
 PEAK_MIN_ANALYSTS, PEAK_COVER = 3, 0.5   # 내년 전망을 낸 애널리스트가 3명 미만이거나 올해의 절반 미만이면 두 전망의 기준이 다를 수 있다 → 표시만
 NORM_MIN_YEARS = 2            # 평년 이익(최근 실제 EPS 와 올해·내년 전망의 중앙값)을 낼 최소 실제 연도 수
+REV_PRIO = 0.15               # 국장: 🟢 매수 중 매출 +15%↑ 를 '우선'으로 (검증: 3개월 뒤 플러스 57% → 64%, 금융업 제외)
+REV_SKIP_SECTORS = {"Financial Services"}   # 금융업(은행·보험·증권·투자지주)은 '매출'에 평가이익이 섞여 매출 기준을 적용하지 않는다
 CORE, RISK, WATCH, NONE = "🟢 매수", "⏸ 매수 보류", "👀 관찰", "✖ 매수 아님"
 ORDER = {CORE: 0, RISK: 1, WATCH: 2, NONE: 3}
+PRIO_MARK = " · 우선"                 # 화면의 판단 칸: 🟢 매수 · 우선
+PRIO_LIST = CORE + PRIO_MARK          # 추적 탭에서는 따로 묶어 실제로 더 나았는지 본다
 OLD_TIERS = {"⭐ 주도주 후보": CORE, "⚠ 후보 · 위험 확인": RISK}   # 이전 판 이름으로 기록된 추적 목록을 읽을 때
 SETTINGS = {"kr": True, "us": True, "kr_n": "300", "ndx": True, "mid": False, "small": False, "use_cache": True}
 EVIDENCE = """[검증 요약] 매달 조건에 맞는 종목을 같은 금액씩 사서 한 달 뒤 다시 고른 포트폴리오 (비용 반영, 그 시점에 상위였던 종목만 대상)
@@ -231,6 +235,37 @@ def stock_block(r: dict) -> str:
     return "; ".join(p for p in v.split("; ") if not p.startswith("시장 "))
 
 
+def _rev_pct(g: float) -> str:
+    """매출 증가율 표시 — 우선 기준(+15%) 바로 아래 값이 반올림돼 '+15%'로 보이지 않게 그때만 소수 한 자리."""
+    return f"{g * 100:+.1f}%" if g < REV_PRIO <= round(g, 2) else _pct(g)
+
+
+def revenue(r: dict) -> dict:
+    """매출 증가율(최근 분기 전년 동기 대비, 없으면 직전 회계연도)과 최근 분기 영업손익.
+    국장만 판단에 쓴다 — 매출 감소·영업적자는 매수 보류, 매출 +15%↑ 는 🟢 안에서 '우선'. 미장은 표시만 (검증에서 타율이 오르지 않았다).
+    금융업은 '매출'(영업수익)에 평가이익이 섞여 어느 쪽에도 쓰지 않는다."""
+    q, a = _f(r.get("rk_rev_yoy")), _f(r.get("rk_rev_a_yoy"))
+    g, basis = (q, "분기") if q is not None else ((a, "직전 연도") if a is not None else (None, ""))
+    op = _f(r.get("rk_op_q"))
+    skip = r.get("sector") in REV_SKIP_SECTORS
+    use = not is_us(r) and not skip
+    hold = []
+    if use and g is not None and g < 0:
+        hold.append(f"매출 감소({basis} {_pct(g)}) — 매출 없이 늘어난 이익은 오래가지 못한 경우가 많았음")
+    if use and op is not None and op < 0:
+        hold.append("영업적자(최근 분기) — 본업은 적자인데 순이익만 흑자")
+    txt = "-" if g is None else _rev_pct(g) + ("" if basis == "분기" else " (직전 연도)") + (" · 금융업(기준 제외)" if skip else "")
+    return {"rev_g": g, "rev_basis": basis, "rev_txt": txt, "rev_hold": hold, "rev_use": use,
+            "op_loss_q": bool(op is not None and op < 0),
+            "rev_prio": bool(use and g is not None and g >= REV_PRIO)}
+
+
+def tier_label(r) -> str:
+    """화면에 보이는 판단 이름 — 🟢 매수 가운데 '우선'(국장 매출 +15%↑)은 따로 적는다."""
+    t = r.get("tier")
+    return (t + PRIO_MARK) if t == CORE and r.get("prio") is True else t
+
+
 def est_text(r: dict) -> str:
     a, b = _f(r.get("fy1_rev30")), _f(r.get("fy2_rev30"))
     if a is None and b is None:
@@ -380,11 +415,18 @@ def valuation(rows: list[dict], ctx: list[dict] | None = None):
     return rows
 
 
-def todo(r: dict, tier: str, z: str, g: dict, hold: list[str]) -> str:
+def todo(r: dict, tier: str, z: str, g: dict, hold: list[str], rv: dict | None = None) -> str:
     """판단 옆에 적는 '할 일' 한 줄. (파는 기준 — RS 70 미만 — 은 보유 종목 탭이 알려 준다.)"""
     if tier == CORE:
         if r.get("val_hot"):                                     # 미장만 여기로 온다 (국장은 매수 보류)
             return "매수 대상 · 🔴 거품 주의 → 비중 작게"
+        rv = rv or {}
+        if rv.get("rev_prio"):
+            return f"우선 매수 대상 — 매출 {_pct(rv['rev_g'])} 동반 · 여러 종목에 나눠서"
+        if rv.get("rev_use"):                                    # 국장(금융업 제외)인데 우선이 아닌 이유를 적는다
+            g_ = rv.get("rev_g")
+            return ("매수 대상 — 매출 자료 없음(직접 확인) · 여러 종목에 나눠서" if g_ is None
+                    else f"매수 대상 — 매출 {_rev_pct(g_)}(우선 기준 +{REV_PRIO:.0%} 미만) · 여러 종목에 나눠서")
         return "매수 대상 — 여러 종목에 나눠서"
     if tier == RISK:
         act = []
@@ -400,6 +442,10 @@ def todo(r: dict, tier: str, z: str, g: dict, hold: list[str]) -> str:
                 act.append("거래대금 적음 — 사더라도 소액만")
             elif b.startswith("거품 주의"):
                 act.append("거품 주의 (다음 실적에서 이익이 따라오는지 확인)")
+            elif b.startswith("매출 감소"):
+                act.append("매출이 줄었는데 이익만 증가 — 다음 분기 매출이 다시 늘면 매수 대상")
+            elif b.startswith("영업적자"):
+                act.append("본업(영업)은 적자 — 영업이익이 흑자로 돌아서면 매수 대상")
             elif b.startswith("내년 이익 감소 전망"):
                 c = _f(r.get("fy2_chg"))
                 act.append("이익 정점 가능 — 내년 " + ("적자 전망" if c is None or c <= -1 else f"EPS {c:+.0%} 전망") + " (다음 실적·전망 확인)")
@@ -431,7 +477,10 @@ def judge(r: dict) -> dict:
         hold.append(r["val_block"])
     if r.get("peak_drop") is True and _s(r.get("peak_block")):         # 애널리스트가 내년 이익 감소를 전망 → 이익 정점 의심
         hold.append(r["peak_block"])
-    out = {**g, "rs_state": z, "est_txt": est_text(r), "lk_block": "; ".join(hold)}
+    rv = revenue(r)
+    hold += rv["rev_hold"]                                             # 국장: 매출 감소·영업적자 (금융업 제외)
+    out = {**g, "rs_state": z, "est_txt": est_text(r), "lk_block": "; ".join(hold),
+           "rev_g": rv["rev_g"], "rev_txt": rv["rev_txt"], "op_loss_q": rv["op_loss_q"]}
     notes = []
     r10 = _f(r.get("ret_10d"))
     if r10 is not None and r10 >= HOT_10D:
@@ -455,7 +504,11 @@ def judge(r: dict) -> dict:
         tier, why = NONE, ztxt + ("" if g["g_ok"] is None else " · " + ("실적 성장 충족" if g["g_ok"] else "실적 성장 미충족"))
     if r.get("val_hot") and is_us(r) and tier in (CORE, RISK):
         notes.append("거품 주의(미장은 표시만 — 검증에서 뚜렷한 차이가 없었음)")
-    out.update(tier=tier, tier_ord=ORDER[tier], why=why, notes=" · ".join(notes), todo=todo(r, tier, z, g, hold))
+    prio = bool(tier == CORE and rv["rev_prio"])
+    if prio:
+        why += f" / ★ 우선: 매출 {_pct(rv['rev_g'])}({rv['rev_basis']}) 동반"
+    out.update(tier=tier, tier_ord=ORDER[tier], why=why, notes=" · ".join(notes), todo=todo(r, tier, z, g, hold, rv),
+               prio=prio, pick_list=PRIO_LIST if prio else tier)
     return out
 
 
@@ -491,9 +544,10 @@ def sort_result(df: pd.DataFrame) -> pd.DataFrame:
         return df
     if "rs" not in df:                                   # 가격을 못 받은 종목만 있을 때
         df = df.assign(rs=np.nan)
-    df = df.assign(_us=df["market"] == "US")
-    return (df.sort_values(["tier_ord", "_us", "rs"], ascending=[True, True, False], na_position="last")
-              .drop(columns="_us").reset_index(drop=True))
+    pr = df["prio"].eq(True) if "prio" in df else pd.Series(False, index=df.index)     # 🟢 안에서는 '우선'(국장 매출 +15%↑) 먼저
+    df = df.assign(_us=df["market"] == "US", _np=~pr)
+    return (df.sort_values(["tier_ord", "_us", "_np", "rs"], ascending=[True, True, True, False], na_position="last")
+              .drop(columns=["_us", "_np"]).reset_index(drop=True))
 
 
 def run(universe: list[dict], *, bench: dict | None = None, log=print, progress=None, prices=None, fetch_fn=None,
@@ -590,7 +644,8 @@ SNAP_COLS = ["ticker", "name", "market", "price", "rs", "rs_raw", "tier", "why",
              "fy1_up30", "fy1_down30", "analysts", "risk_keys", "lk_block", "rk_earn_date", "rk_shares_yoy", "rk_ocf", "rk_ni",
              "avg_value", "ret_10d", "from_high", "above_50", "above_200", "sector", "industry", "est_src",
              "fair_value", "fair_pe", "fair_pe_basis", "pe_fy2", "fv_gap", "pe_trailing", "pe_rel", "val_hot", "val_state",
-             "fair_show", "fair_basis", "eps_norm", "fy2_chg", "peak_drop"]
+             "fair_show", "fair_basis", "eps_norm", "fy2_chg", "peak_drop",
+             "prio", "rev_g", "rk_rev_yoy", "rk_rev_a_yoy", "rk_op_q", "rk_opm_ttm"]
 
 
 def save_snapshot(res: pd.DataFrame, when: dt.datetime | None = None):
@@ -613,7 +668,8 @@ def record_picks(res: pd.DataFrame, when: dt.datetime | None = None):
     if sub.empty:
         return 0
     rec = pd.DataFrame({"ticker": sub["ticker"], "name": sub["name"], "market": sub["market"], "price": sub["price"],
-                        "score": sub["rs"], "list": sub["tier"], "date": when.strftime("%Y-%m-%d")})
+                        "score": sub["rs"], "list": sub["pick_list"] if "pick_list" in sub else sub["tier"],
+                        "date": when.strftime("%Y-%m-%d")})
     path = os.path.join(data_dir(), "picks.csv")
     old = pd.read_csv(path) if os.path.exists(path) else pd.DataFrame()
     allp = pd.concat([old, rec], ignore_index=True).drop_duplicates(["date", "ticker"], keep="last")
@@ -663,6 +719,9 @@ def check_holding(h: dict, r: dict | None, price_df=None, today: dt.date | None 
         yellow.append("애널리스트 전망치 하향 중")
     if r.get("peak_drop") is True and _s(r.get("peak_block")):
         yellow.append(r["peak_block"] + " · 이익 정점 가능")
+    rvh = revenue(r)["rev_hold"]
+    if rvh:                                                # 국장(금융업 제외): 매출 감소·영업적자
+        yellow.append(" · ".join(x.split(" — ")[0] for x in rvh) + " — 이익이 매출·본업에서 나오는지 확인")
     blk = stock_block(r)
     rest = [x for x in blk.split("; ") if x and not x.startswith("실적 발표")]
     if rest:
@@ -769,6 +828,10 @@ def summary(out: dict):
         s = res[res["tier"] == tier]
         return f"{len(s)} (국장 {int((s['market'] != 'US').sum())} · 미장 {int((s['market'] == 'US').sum())})"
     d = {CORE: cnt(CORE), RISK: cnt(RISK), WATCH: cnt(WATCH)}
+    if "prio" in res:
+        pr = res[(res["tier"] == CORE) & res["prio"].eq(True)]
+        if len(pr):
+            d[f"{PRIO_LIST} (국장 매출 +{REV_PRIO:.0%}↑)"] = f"{len(pr)}종목 — " + ", ".join(str(x) for x in pr["name"].head(10))
     h = out.get("holdings")
     if h is not None and not h.empty:
         c = h["status"].value_counts()

@@ -40,18 +40,19 @@ IS_WIN = sys.platform.startswith("win")
 FONT = ("Malgun Gothic", 10) if IS_WIN else ("TkDefaultFont", 10)
 
 CAND_COLS = [
-    ("tier", "판단", 105), ("market", "시장", 65), ("code", "코드", 80), ("name", "종목명", 170), ("price", "현재가", 90),
+    ("tier", "판단", 130), ("market", "시장", 65), ("code", "코드", 80), ("name", "종목명", 170), ("price", "현재가", 90),
     ("todo", "할 일", 400), ("fair_show", "적정가", 95), ("fv_gap", "적정가 대비 (+ 비쌈)", 125),
     ("val_txt", "거품 판단 (🔴 = 최근 연도 이익 기준 PER)", 350),
-    ("rs", "RS", 45), ("q_txt", "분기 EPS(전년비)", 120), ("a_txt", "직전 연도 EPS", 110), ("g_basis", "실적 기준", 85),
+    ("rs", "RS", 45), ("q_txt", "분기 EPS(전년비)", 120), ("rev_txt", "매출(분기 전년비)", 130), ("a_txt", "직전 연도 EPS", 110),
+    ("g_basis", "실적 기준", 85),
     ("risk_txt", "⚠ 위험 점검", 340), ("earn_txt", "다음 실적 발표", 135), ("notes", "참고", 230),
     ("est_txt", "애널 전망치 30일 (참고 — 미검증)", 250), ("why", "판단 사유", 440), ("pe_txt", "PER (내년 전망 · 최근 연도)", 190),
     ("chart_txt", "차트 (참고)", 210), ("value_txt", "거래대금(50일 평균)", 130), ("industry_txt", "업종", 190),
 ]
 ALL_COLS = [
-    ("market", "시장", 65), ("code", "코드", 80), ("name", "종목명", 170), ("price", "현재가", 90), ("tier", "판단", 105),
+    ("market", "시장", 65), ("code", "코드", 80), ("name", "종목명", 170), ("price", "현재가", 90), ("tier", "판단", 130),
     ("todo", "할 일", 400), ("rs", "RS", 45), ("rs_mark", "RS 기준", 85), ("g_mark", "실적 성장", 85),
-    ("q_txt", "분기 EPS(전년비)", 120), ("a_txt", "직전 연도 EPS", 110), ("fair_show", "적정가", 95),
+    ("q_txt", "분기 EPS(전년비)", 120), ("rev_txt", "매출(분기 전년비)", 130), ("a_txt", "직전 연도 EPS", 110), ("fair_show", "적정가", 95),
     ("fv_gap", "적정가 대비 (+ 비쌈)", 125), ("val_txt", "거품 판단 (🔴 = 최근 연도 이익 기준 PER)", 350), ("why", "판단 사유", 460),
     ("risk_txt", "⚠ 위험 점검", 340), ("est_txt", "애널 전망치 30일 (참고)", 240), ("earn_txt", "다음 실적 발표", 135),
     ("pe_txt", "PER (내년 전망 · 최근 연도)", 190), ("chart_txt", "차트 (참고)", 210), ("industry_txt", "업종", 190),
@@ -66,7 +67,7 @@ HOLD_COLS = [
 HOLD_LEFT = {"status", "name", "alerts", "tier", "g_both", "memo"}
 HOLD_INTRO = (
     f"산 종목을 넣어 두면 스캔할 때마다(⏰ 자동 스캔 포함) 점검합니다.   🔴 매도 검토 = RS 가 {ld.EXIT_RS} 아래로 내려감 (검증한 매도 기준) · 직접 정한 손절가 이탈   "
-    f"🟡 주의 = 실적 성장 조건 이탈 · 매수가 대비 -{ld.LOSS_WARN:.0%} · 전망치 하향 · 위험 점검 사유\n"
+    f"🟡 주의 = 실적 성장 조건 이탈 · 매수가 대비 -{ld.LOSS_WARN:.0%} · 전망치 하향 · 국장 매출 감소/영업적자 · 위험 점검 사유\n"
     "수익이 많이 났다고 팔라고 하지 않습니다 — 검증에서 +20% 익절은 오르는 종목을 일찍 팔아 수익을 깎았습니다. "
     "손절가는 선택이고(검증에서 좁은 손절은 수익을 깎았습니다), 스캔 범위 밖의 보유 종목도 함께 조회합니다.")
 TRK_SUM_COLS = [("선정일", "선정일", 95), ("목록", "목록", 170), ("종목수", "종목 수", 65), ("평균수익률", "평균 수익률", 95),
@@ -75,7 +76,7 @@ TRK_DET_COLS = [("선정일", "선정일", 95), ("목록", "목록", 170), ("mar
                 ("name", "종목명", 170), ("선정가", "선정가", 90), ("현재가", "현재가", 90), ("수익률", "수익률", 80),
                 ("같은기간 지수", "같은 기간 지수", 110), ("초과수익", "초과수익", 85)]
 LEFT = {"tier", "name", "risk_txt", "notes", "est_txt", "why", "chart_txt", "industry_txt", "error", "목록", "q_txt", "a_txt",
-        "todo", "val_txt", "pe_txt"}
+        "todo", "val_txt", "pe_txt", "rev_txt"}
 PRICE = {"price", "선정가", "현재가", "fair_show"}
 PCT = {"수익률", "같은 기간 지수", "초과수익", "평균수익률", "같은기간지수", "평균초과수익"}
 TAGS = {ld.CORE: "core", ld.RISK: "risk", ld.WATCH: "watch"}
@@ -89,6 +90,8 @@ def fmt(key, row):
     v = row.get(key)
     if _nan(v) or v == "":
         return "-"
+    if key == "tier":
+        return ld.tier_label(row)                       # 🟢 매수 · 우선 (국장 매출 +15%↑)
     if key in PRICE:
         return f"{v:,.0f}" if row.get("market") != "US" and v >= 1000 else f"{v:,.2f}"
     if key in PCT:
@@ -210,7 +213,8 @@ class App(tk.Tk):
         self.t_cand = self._tree(self.nb, CAND_COLS)
         ttk.Label(self.t_cand.master, foreground="#444", padding=(4, 3), justify="left", wraplength=1440, text=(
             f"🟢 매수 = RS 기준(미장 {ld.US_RS_MIN}↑ / 국장 {ld.KR_RS_MIN}~{ld.KR_RS_MAX - 1}) + 실적 성장(분기 EPS 전년비 +{ld.GROWTH_MIN:.0%}↑·흑자 전환)을 지금 충족 — 여러 종목에 같은 금액씩 나눠 사는 방식을 검증했습니다.   "
-            "⏸ 매수 보류 = 조건은 맞지만 실적 발표 7일 이내·희석·영업현금흐름 적자·거래대금 부족·내년 이익 감소 전망(❔ 이익 정점 의심), 국장은 🔴 거품 주의도.   👀 관찰 = 아직 매수 아님('할 일' 칸에 무엇이 바뀌면 매수 대상인지).\n"
+            f"🟢 매수 · 우선 = 국장 🟢 가운데 매출도 +{ld.REV_PRIO:.0%}↑(분기 전년비) 늘어난 종목 — 검증에서 3개월 뒤 플러스 비율이 더 높았습니다(금융업 제외).\n"
+            "⏸ 매수 보류 = 조건은 맞지만 실적 발표 7일 이내·희석·영업현금흐름 적자·거래대금 부족·내년 이익 감소 전망(❔ 이익 정점 의심), 국장은 🔴 거품 주의·매출 감소·영업적자도.   👀 관찰 = 아직 매수 아님('할 일' 칸에 무엇이 바뀌면 매수 대상인지).\n"
             "적정가 = 내년 EPS 전망 × 같은 업종 다른 종목들의 PER 중앙값 (참고 — 판단에는 안 씀). 내년 이익이 줄 것으로 전망되면 평년 이익 기준으로 낮춰 계산합니다.   "
             f"🔴 거품 주의 = 최근 연도 이익 기준 PER 이 같은 시장 중앙값의 {ld.PE_HOT}배↑ — 검증에서 국장은 뚜렷이 부진해 매수 보류, 미장은 뚜렷한 차이가 없어 표시만 합니다.   "
             f"파는 기준은 💼 보유 종목 탭(RS {ld.EXIT_RS} 미만). 승률이 높은 방식이 아닙니다 — 근거와 한계는 📊 검증 근거 탭.")).grid(
@@ -269,6 +273,7 @@ class App(tk.Tk):
         xs.grid(row=1, column=0, sticky="ew")
         frame.rowconfigure(0, weight=1)
         frame.columnconfigure(0, weight=1)
+        tree.tag_configure("prio", background="#8fe08a", font=(FONT[0], 10, "bold"))
         tree.tag_configure("core", background="#c8f7c5", font=(FONT[0], 10, "bold"))
         tree.tag_configure("risk", background="#ffe08a", font=(FONT[0], 10, "bold"))
         tree.tag_configure("watch", background="#eef3ff")
@@ -305,8 +310,9 @@ class App(tk.Tk):
         allvals = []
         for i, row in enumerate(df.to_dict("records")):
             vals = [fmt(k, row) for k in keys]
-            tag = tagfn(row) if tagfn else (TAGS.get(row.get("tier")) or ("fail" if row.get("fetch_failed") is True else
-                                                                         "us" if row.get("market") == "US" else "kr"))
+            tag = tagfn(row) if tagfn else ("prio" if row.get("tier") == ld.CORE and row.get("prio") is True else
+                                            TAGS.get(row.get("tier")) or ("fail" if row.get("fetch_failed") is True else
+                                                                          "us" if row.get("market") == "US" else "kr"))
             iid = f"r{i}"
             tree.insert("", "end", iid=iid, values=vals, tags=(tag,))
             self.rowdata[tree][iid] = row
@@ -410,7 +416,7 @@ class App(tk.Tk):
         self.t_all.focus(iid)
         self.t_all.see(iid)
         self.plabel.configure(text=f"'{q}' {n + 1}/{len(hits)}: {r.get('name')}")
-        self.log(f"🔎 [{r.get('market')}] {r.get('name')} ({r.get('code')}) — {r.get('tier')} · {r.get('todo')} | 사유: {r.get('why')}"
+        self.log(f"🔎 [{r.get('market')}] {r.get('name')} ({r.get('code')}) — {ld.tier_label(r)} · {r.get('todo')} | 사유: {r.get('why')}"
                  f" | 적정가 {fmt('fair_show', r)} · {r.get('val_txt') or '-'}" + (f" | 참고: {r.get('notes')}" if r.get("notes") else ""))
 
     # ------------------------------------------------------------------ 로그·큐
@@ -505,7 +511,8 @@ class App(tk.Tk):
         core, ck, cu = part(ld.CORE)
         risk, rk, ru = part(ld.RISK)
         watch, _, _ = part(ld.WATCH)
-        self.log(f"결과 — {ld.CORE} {len(core)} (국장 {ck} · 미장 {cu}) | {ld.RISK} {len(risk)} | {ld.WATCH} {len(watch)}")
+        npr = int(core["prio"].eq(True).sum()) if len(core) and "prio" in core else 0
+        self.log(f"결과 — {ld.CORE} {len(core)} (국장 {ck} · 미장 {cu} · 국장 우선 {npr}) | {ld.RISK} {len(risk)} | {ld.WATCH} {len(watch)}")
         self._idle(f"완료: 🟢 매수 {len(core)} · ⏸ 보류 {len(risk)} · 👀 관찰 {len(watch)}" + (f" · ⚠ 데이터 경고 {len(hw)}" if hw else ""))
         self.nb.select(0)
         msg = (health.text(hw) + "\n\n") if hw else ""
@@ -521,11 +528,16 @@ class App(tk.Tk):
         def val(r):
             v = str(r.get("val_txt") or "").split(" · ")[0]
             return f" · {v}" if v and not v.startswith("계산 불가") else ""
+        def rev(r):                                              # 국장만: 매출 증가율 (우선 여부의 근거)
+            v = str(r.get("rev_txt") or "-")
+            return "" if r.get("market") == "US" or v == "-" else f" · 매출 {v}"
         for label, sub in (("국장", core[core["market"] != "US"] if len(core) else core),
                            ("미장", core[core["market"] == "US"] if len(core) else core)):
             if len(sub):
-                msg += f"\n\n🟢 매수 — {label}\n" + "\n".join(
-                    f"  {r['name']} ({r.get('code', r['ticker'])})  RS {r['rs']:.0f} · {r.get('g_short', '-')}{val(r)}"
+                head = f"\n\n🟢 매수 — {label}" + (f"  (★ = 우선: 매출 +{ld.REV_PRIO:.0%}↑ 동반, {npr}종목)" if label == "국장" else "") + "\n"
+                msg += head + "\n".join(
+                    f"  {'★ ' if r.get('prio') is True else ''}{r['name']} ({r.get('code', r['ticker'])})  RS {r['rs']:.0f} · "
+                    f"{r.get('g_short', '-')}{rev(r)}{val(r)}"
                     for r in sub.head(12).to_dict("records")) + (f"\n  … 외 {len(sub) - 12}종목" if len(sub) > 12 else "")
         if len(risk):
             msg += "\n\n⏸ 매수 보류\n" + "\n".join(
@@ -534,7 +546,7 @@ class App(tk.Tk):
         if nf:
             msg += f"\n\n⚠ 실적·전망치를 받지 못한 종목 {nf}개는 판단에서 빠졌습니다. 몇 분 뒤 다시 스캔하면 이어서 받습니다."
         msg += ("\n\n※ 🟢 매수 = 과거에 통했던 조건을 지금 충족한다는 뜻이고, 오른다는 보장이 아닙니다(3개월 뒤 플러스 비율 57%)."
-                "\n   검증한 방식은 🟢 종목 여러 개에 같은 금액씩 나눠 사는 것입니다 — 어느 종목이 더 오를지는 가리지 못합니다."
+                "\n   검증한 방식은 🟢 종목 여러 개에 같은 금액씩 나눠 사는 것입니다. ★ 우선도 '더 자주 올랐다'는 뜻이지 보장이 아닙니다."
                 f"\n   파는 기준은 RS {ld.EXIT_RS} 미만(💼 보유 종목 탭). 적정가·거품 판단은 표의 '적정가'·'거품 판단' 칸.")
         messagebox.showinfo("스캔 결과", msg)
 
@@ -647,11 +659,13 @@ HELP = f"""[이 프로그램] 주가가 강하면서(RS) 실적이 실제로 크
                              RS = 같은 시장 종목 중 최근 12개월(최근 3개월 2배 가중) 수익률 백분위 (1~99)
                 ② 실적 성장 최근 분기 EPS 가 전년 같은 분기보다 +{ld.GROWTH_MIN:.0%} 이상 늘었거나 흑자 전환
                              분기 자료가 없으면 직전 회계연도 EPS. 국장은 직전 회계연도만 충족해도 인정합니다(국장은 연간 기준으로 검증).
+ 🟢 매수 · 우선  국장 🟢 매수 가운데 매출도 +{ld.REV_PRIO:.0%} 이상(최근 분기, 전년 같은 분기 대비) 늘어난 종목 — 표 맨 위, 진한 초록
+                (금융업은 '매출'에 평가이익이 섞여 제외. 미장은 검증에서 차이가 없어 우선 표시를 하지 않습니다 — 아래 [매출])
  ⏸ 매수 보류   두 조건은 맞지만 지금 사기 전에 확인할 것이 있음
                 · 실적 발표 7일 이내 → 발표 뒤에도 조건이 유지되면 매수
                 · 희석(미장 주식 수 +10%↑ / 국장 유상증자 공시) · 순이익 흑자인데 영업현금흐름 적자 · 거래대금 부족
                 · 내년 이익 감소 전망 — 애널리스트의 내년 EPS 전망이 올해보다 {ld.PEAK_DROP:.0%} 넘게 낮음 (❔ 이익 정점 의심, 아래)
-                · 국장만: 🔴 거품 주의 (아래)
+                · 국장만: 🔴 거품 주의 (아래) · 매출 감소(최근 분기 전년비) · 영업적자(최근 분기) — 아래 [매출]
  👀 관찰       아직 매수 아님 — RS 가 기준에 5 이내로 모자람 · 국장 RS {ld.KR_RS_MAX}↑(과열: 최상위는 오히려 부진했음) ·
                 실적 자료 없음 · 국장에서 직전 연도는 성장했지만 최근 분기는 감익. '할 일' 칸에 무엇이 바뀌면 매수 대상인지 적습니다.
  ✖ 매수 아님   RS 가 낮거나 실적 성장이 없음
@@ -685,12 +699,14 @@ HELP = f"""[이 프로그램] 주가가 강하면서(RS) 실적이 실제로 크
 [사는 방식 — 검증한 그대로]
  · 🟢 매수 종목 여러 개에 같은 금액씩 나눠 삽니다(검증에서는 평균 20여 종목). 한두 종목에 몰아 사면 이 방식은 성립하지 않습니다.
    (조건에 맞는 종목도 3개월 뒤 플러스인 비율은 57%였고, 수익은 소수의 큰 상승에서 나왔습니다.)
- · 🟢 종목 사이의 순서는 매기지 않습니다. 그 안에서 어느 종목이 더 오를지는 검증에서 가리지 못했습니다.
+ · 🟢 종목 사이의 순서는 국장의 '우선'(매출 +{ld.REV_PRIO:.0%}↑)만 가립니다. 그 밖에는 어느 종목이 더 오를지 검증에서 가리지 못했습니다
+   (적정가 대비 싼 정도·덜 오른 정도로 고르면 오히려 나빴습니다).
  · 돌파를 기다리지 않습니다. 다만 실적 발표 7일 이내 종목은 발표를 보고 삽니다(⏸ 매수 보류).
 
 [💼 파는 기준 — 보유 종목 탭]
  🔴 매도 검토 : RS 가 {ld.EXIT_RS} 아래로 내려감 (검증: 이 기준으로 팔 때 거래당 평균 미장 +34.0% · 국장 +25.9%, 101~135일 보유) · 직접 정한 손절가 이탈
- 🟡 주의      : 실적 성장 조건 이탈 · 매수가 대비 -{ld.LOSS_WARN:.0%} · 전망치 하향 · 내년 이익 감소 전망 · 희석/현금흐름 등 위험 점검 사유 · 실적 발표 임박
+ 🟡 주의      : 실적 성장 조건 이탈 · 매수가 대비 -{ld.LOSS_WARN:.0%} · 전망치 하향 · 내년 이익 감소 전망 · 국장 매출 감소/영업적자 ·
+                희석/현금흐름 등 위험 점검 사유 · 실적 발표 임박
  · +20% 올랐다고 팔지 않습니다. 검증(미장)에서 3개월 그냥 보유는 거래당 +7.7%였고, +20% 익절만 넣으면 +4.7%, -7% 손절까지 넣으면 +2.1%로 낮아졌습니다.
  · 손절가는 선택입니다. 큰 손실이 걱정되면 직접 넣으세요(넣으면 이탈 시 🔴).
 
@@ -698,6 +714,7 @@ HELP = f"""[이 프로그램] 주가가 강하면서(RS) 실적이 실제로 크
  (종목명·코드·티커·초성, 같은 검색어로 다시 Enter = 다음 종목).
 
 [📈 추적] 스캔할 때마다 🟢 매수·⏸ 매수 보류 종목을 기록하고, 선정일 가격 대비 수익률을 같은 기간 지수와 비교합니다.
+ '🟢 매수 · 우선'은 따로 묶어 기록합니다 — 우선 표시가 실제로 더 나았는지 여기서 확인할 수 있습니다.
  이 프로그램의 판단이 실제로 맞는지는 이 기록이 쌓여야 알 수 있습니다. ⏰ 자동 스캔을 켜 두면 매일 기록됩니다.
 
 [한계 — 꼭 읽어 주세요]
@@ -721,28 +738,39 @@ def selftest():
         def fill():
             idx = pd.bdate_range(end="2026-12-09", periods=300)
             uni = [{"ticker": f"T{k:02d}", "code": f"T{k:02d}", "name": f"테스트{k:02d}", "market": "US"} for k in range(40)]
+            uni += [{"ticker": f"K{k:02d}", "code": f"K{k:02d}", "name": f"국장{k:02d}", "market": "KOSPI"} for k in range(40)]
             px = {}
-            for k, u in enumerate(uni):
+            for u in uni:
+                k = int(u["ticker"][1:])
                 c = np.linspace(50, 60 + 3 * k, 300)
                 px[u["ticker"]] = pd.DataFrame({"Open": c, "High": c * 1.01, "Low": c * 0.99, "Close": c, "Volume": 1e7}, index=idx)
             fetch = lambda items, progress=None: {u["ticker"]: {  # noqa: E731
                 "ticker": u["ticker"], "fy1_eps": 5.5, "fy1_eps_30d": 5.0, "fy2_eps": 6.6, "fy2_eps_30d": 6.0, "fy1_analysts": 10,
                 "fy2_analysts": 10, "q_growth": 0.5 if int(u["ticker"][1:]) % 2 == 0 else 0.05, "sector": "Tech",
+                # 국장: 4의 배수 = 매출 +50%(우선) · 그 밖의 짝수 = 매출 -10%(매수 보류)
+                **({"rk_rev_yoy": 0.5 if int(u["ticker"][1:]) % 4 == 0 else -0.1, "rk_op_q": 10.0} if u["ticker"][0] == "K" else {}),
                 **({"fy2_eps": 4.4, "eps_years": [2.0, 3.0, 2.5, 3.0]} if u["ticker"] == "T36" else {})} for u in items}   # T36: 내년 감익 전망
             res, prices = ld.run(uni, bench={}, prices=px, fetch_fn=fetch, annual_fn=lambda t: [1.0, 1.2], log=lambda m: None,
-                                 today=dt.date(2026, 12, 10))
+                                 stage2_fn=lambda r, today=None: {}, today=dt.date(2026, 12, 10))
             a.out = {"res": res, "prices": prices, "bench": {}, "universe": uni, "warnings": [], "markets": {}}
             items = [{"ticker": "T38", "code": "T38", "name": "테스트38", "market": "US", "buy_price": 100.0, "buy_date": "2026-11-02"},
                      {"ticker": "T00", "code": "T00", "name": "테스트00", "market": "US", "buy_price": 50.0, "buy_date": "2026-11-02"}]
             a.hold.load_items = lambda: items                          # 저장 파일은 건드리지 않는다
             hdf = a._refresh_tables()
             n_core = int((res["tier"] == ld.CORE).sum())
-            assert n_core > 0 and len(a.t_all.get_children()) == 40 and len(a.t_cand.get_children()) >= n_core
-            first = a.rowdata[a.t_cand][a.t_cand.get_children()[0]]
-            assert first["tier"] == ld.CORE and first["todo"].startswith("매수 대상"), first
+            assert n_core > 0 and len(a.t_all.get_children()) == 80 and len(a.t_cand.get_children()) >= n_core
+            keys = [k for k, _, _ in a.t_cand.cols]
+            top = a.t_cand.get_children()[0]
+            first = a.rowdata[a.t_cand][top]                           # 맨 위 = 국장 '우선'(매출 +50%)
+            assert first["tier"] == ld.CORE and first["prio"] is True and first["todo"].startswith("우선 매수 대상"), first
+            assert a.t_cand.item(top, "values")[keys.index("tier")] == ld.PRIO_LIST and a.t_cand.item(top, "tags") == ("prio",)
+            assert a.t_cand.item(top, "values")[keys.index("rev_txt")] == "+50%"
+            us_core = res[(res["tier"] == ld.CORE) & (res["market"] == "US")]
+            assert len(us_core) and not us_core["prio"].any() and (us_core["todo"].str.startswith("매수 대상")).all()
+            kr_hold = res[(res["tier"] == ld.RISK) & (res["market"] != "US")]
+            assert len(kr_hold) and kr_hold["why"].str.contains("매출 감소").all() and kr_hold["todo"].str.contains("매출이 줄었는데").all()
             peak = res.set_index("ticker").loc["T36"]
             assert peak["tier"] == ld.RISK and "이익 정점" in peak["todo"] and "평년 이익 기준" in peak["val_txt"], dict(peak)
-            keys = [k for k, _, _ in a.t_cand.cols]
             cells = [a.t_cand.item(i, "values") for i in a.t_cand.get_children()]
             assert any(c[keys.index("fair_show")] != "-" and c[keys.index("fv_gap")].endswith("%") for c in cells), cells[:2]
             assert all(c[keys.index("val_txt")] not in ("", "-") for c in cells), cells[:2]

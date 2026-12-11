@@ -359,3 +359,91 @@ def test_thin_next_year_coverage_or_cyclical_peak_only_withholds_the_label():
     cyc2 = _vrow("CYC2", 100.0, 10.0, 8.0, fy1_eps=9.0, risk_keys="cyclical_peak")
     ld.valuation([_vrow(f"P{k}", 100.0, 10.0, 8.0) for k in range(6)] + [cyc2])
     assert cyc2["val_state"] == "fair"
+
+
+# ---------------------------------------------------------------- 국장: 매출 감소·영업적자 → 보류, 매출 +15%↑ → 우선
+def _kr(**kw):
+    return _r(**{"market": "KOSPI", "rs": 88, "sector": "Technology", **kw})
+
+
+def test_korean_revenue_decline_or_operating_loss_is_a_hold():
+    j = lambda **kw: ld.judge(_kr(**kw))  # noqa: E731
+    down = j(rk_rev_yoy=-0.02)                                       # 실데이터: 한올바이오파마 매출 -2% · 분기 EPS +883%
+    assert down["tier"] == ld.RISK and "매출 감소(분기 -2%)" in down["why"] and down["prio"] is False
+    assert down["todo"] == "보류 — 매출이 줄었는데 이익만 증가 — 다음 분기 매출이 다시 늘면 매수 대상"
+    loss = j(rk_rev_yoy=0.08, rk_op_q=-1824.0, q_growth=None, q_eps_note="흑자전환")   # 실데이터: 아시아나항공
+    assert loss["tier"] == ld.RISK and "영업적자(최근 분기)" in loss["why"] and "영업이익이 흑자로" in loss["todo"]
+    both = j(rk_rev_yoy=-0.07, rk_op_q=-5.0)
+    assert both["lk_block"].count(";") == 1 and both["todo"].count(" · ") == 1
+    # 분기 매출이 없으면 직전 회계연도 매출로 본다
+    fy = j(rk_rev_a_yoy=-0.2)
+    assert fy["tier"] == ld.RISK and "매출 감소(직전 연도 -20%)" in fy["why"] and fy["rev_txt"] == "-20% (직전 연도)"
+    assert j(rk_rev_yoy=0.05, rk_rev_a_yoy=-0.2)["tier"] == ld.CORE                    # 분기가 있으면 분기 기준
+    # 최근 4개 분기 합은 적자여도 최근 분기가 흑자면 영업적자로 보지 않는다 (흑자 전환 종목을 막지 않으려고)
+    assert j(rk_rev_yoy=0.05, rk_op_q=10.0, rk_opm_ttm=-0.05)["tier"] == ld.CORE
+    # 매출 자료가 없으면 보류하지 않고 직접 확인하라고만 적는다
+    none = j()
+    assert none["tier"] == ld.CORE and none["prio"] is False and "매출 자료 없음" in none["todo"] and none["rev_txt"] == "-"
+    # 다른 판단에는 영향이 없다 — 실적 성장이 없으면 그대로 '매수 아님'
+    assert j(q_growth=0.1, rk_rev_yoy=-0.3)["tier"] == ld.NONE
+
+
+def test_korean_buys_with_revenue_growth_are_marked_priority():
+    j = lambda **kw: ld.judge(_kr(**kw))  # noqa: E731
+    top = j(rk_rev_yoy=0.97)
+    assert top["tier"] == ld.CORE and top["prio"] is True and top["pick_list"] == ld.PRIO_LIST == "🟢 매수 · 우선"
+    assert top["todo"] == "우선 매수 대상 — 매출 +97% 동반 · 여러 종목에 나눠서" and "★ 우선: 매출 +97%(분기)" in top["why"]
+    assert ld.tier_label({**_kr(), **top}) == "🟢 매수 · 우선"
+    edge, low = j(rk_rev_yoy=0.15), j(rk_rev_yoy=0.149)
+    assert edge["prio"] is True and low["prio"] is False and low["tier"] == ld.CORE and low["pick_list"] == ld.CORE
+    assert low["todo"] == "매수 대상 — 매출 +14.9%(우선 기준 +15% 미만) · 여러 종목에 나눠서" and low["rev_txt"] == "+14.9%"
+    assert j(rk_rev_yoy=0.03)["todo"] == "매수 대상 — 매출 +3%(우선 기준 +15% 미만) · 여러 종목에 나눠서"
+    assert ld.tier_label({**_kr(), **low}) == ld.CORE
+    # 보류 사유가 있으면 우선이 아니다 (판단이 🟢 일 때만)
+    held = j(rk_rev_yoy=0.5, risk_block="유상증자 결정(2026-11-26) — 주식 수 증가(희석)")
+    assert held["tier"] == ld.RISK and held["prio"] is False and held["pick_list"] == ld.RISK
+    # 매출은 크게 늘었어도 최근 분기 영업적자면 보류 (실데이터: 롯데에너지머티리얼즈 매출 +102% · 영업적자)
+    assert j(rk_rev_yoy=1.02, rk_op_q=-213.0)["tier"] == ld.RISK
+    assert j(rs=78, rk_rev_yoy=0.5)["prio"] is False                                   # 관찰 종목은 우선 표시 없음
+
+
+def test_revenue_rule_skips_us_and_financials():
+    # 미장: 검증에서 타율이 오르지 않았다 → 매출 감소·영업적자여도 그대로 🟢, 우선 표시도 없음 (매출은 표시만)
+    us = ld.judge(_r(rk_rev_yoy=-0.1, rk_op_q=-5.0, sector="Technology"))
+    assert us["tier"] == ld.CORE and us["prio"] is False and us["todo"] == "매수 대상 — 여러 종목에 나눠서" and us["rev_txt"] == "-10%"
+    assert ld.judge(_r(rk_rev_yoy=0.6))["prio"] is False
+    # 금융업(증권·보험·투자지주): '매출'에 평가이익이 섞인다 → 보류도 우선도 적용하지 않는다 (실데이터: SK스퀘어 매출 +170%)
+    fin = ld.judge(_r(market="KOSPI", rs=88, sector="Financial Services", rk_rev_yoy=1.7))
+    assert fin["tier"] == ld.CORE and fin["prio"] is False and fin["rev_txt"] == "+170% · 금융업(기준 제외)"
+    assert fin["todo"] == "매수 대상 — 여러 종목에 나눠서"
+    assert ld.judge(_r(market="KOSPI", rs=88, sector="Financial Services", rk_rev_yoy=-0.3))["tier"] == ld.CORE
+
+
+def test_priority_sorts_first_and_is_tracked_separately(monkeypatch, tmp_path):
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    rows = [{**_kr(ticker=t, name=t, rs=rs, **kw)} for t, rs, kw in (
+        ("LOW", 93, {"rk_rev_yoy": 0.03}), ("TOP", 81, {"rk_rev_yoy": 0.4}), ("HELD", 90, {"rk_rev_yoy": -0.1}),
+        ("TOP2", 85, {"rk_rev_yoy": 0.2}))] + [_r(ticker="US1", name="US1", rs=99, rk_rev_yoy=0.5)]
+    for r in rows:
+        r.update(ld.judge(r))
+    res = ld.sort_result(pd.DataFrame(rows))
+    assert list(res["ticker"]) == ["TOP2", "TOP", "LOW", "US1", "HELD"]              # 🟢: 국장 우선(RS 순) → 국장 그 밖 → 미장 → ⏸
+    assert ld.record_picks(res, dt.datetime(2026, 12, 11, 8, 0)) == 5
+    picks = ld.load_picks().set_index("ticker")["list"]
+    assert picks["TOP"] == picks["TOP2"] == ld.PRIO_LIST and picks["LOW"] == picks["US1"] == ld.CORE and picks["HELD"] == ld.RISK
+    snap = pd.read_csv(ld.save_snapshot(res, dt.datetime(2026, 12, 11, 8, 0)))
+    assert {"prio", "rev_g", "rk_rev_yoy"} <= set(snap.columns) and int(snap["prio"].sum()) == 2
+    s = ld.summary({"res": res})
+    key = [k for k in s if k.startswith(ld.PRIO_LIST)]
+    assert key and s[key[0]].startswith("2종목 — TOP2, TOP")
+
+
+def test_holding_with_falling_revenue_gets_a_caution():
+    h = {"ticker": "A", "name": "A", "market": "KOSPI", "buy_price": 100.0, "buy_date": "2026-11-02"}
+    r = _kr(rk_rev_yoy=-0.07, rk_op_q=-3.0)
+    out = ld.check_holding(h, {**r, **ld.judge(r)}, today=TODAY)
+    assert out["status"] == hd.WATCH and "매출 감소(분기 -7%) · 영업적자(최근 분기)" in out["alerts"]
+    ok = _kr(rk_rev_yoy=0.3)
+    assert ld.check_holding(h, {**ok, **ld.judge(ok)}, today=TODAY)["status"] == hd.HOLD
+    us = _r(rk_rev_yoy=-0.07)                                                         # 미장 보유 종목에는 붙지 않는다
+    assert ld.check_holding({**h, "market": "US"}, {**us, **ld.judge(us)}, today=TODAY)["status"] == hd.HOLD

@@ -165,7 +165,11 @@ def raw_fields(info: dict | None, tv: dict | None, stmt: dict | None) -> dict:
         both = pd.concat([rev, op], axis=1, keys=["r", "o"]).dropna().iloc[-4:]
         if len(both) == 4 and both["r"].sum() > 0:
             out["rk_opm_ttm"] = float(both["o"].sum() / both["r"].sum())
+    if op is not None and len(op):
+        out["rk_op_q"] = float(op.iloc[-1])                   # 최근 분기 영업손익 (부호를 본다)
     ra, oa = _row(a, "Total Revenue"), _row(a, "Operating Income")
+    if ra is not None and len(ra) >= 2 and ra.iloc[-2] > 0:
+        out["rk_rev_a_yoy"] = float(ra.iloc[-1] / ra.iloc[-2] - 1)    # 직전 회계연도 매출 (분기 자료가 없을 때 쓴다)
     if ra is not None and oa is not None:
         both = pd.concat([ra, oa], axis=1, keys=["r", "o"]).dropna()
         both = both[both["r"] > 0]

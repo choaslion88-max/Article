@@ -9,13 +9,17 @@
   6. [사후 확인] 고른 뒤 1년 안에 실제로 이익이 꺾인 종목은 얼마나 부진했나   (국장 · 미장)
      — '내년 이익 감소 전망 → 매수 보류'의 근거. 과거 전망치는 구할 수 없어, 전망이 맞았을 때의 차이만 볼 수 있다.
   7. 경기순환 업종이라는 이유만으로 빼면 나았나   (미장 — 업종은 지금의 Yahoo 분류, 규칙에 맞았던 종목만 조회)
+  8. 규칙에 맞는 종목 안에서 매출 증가율 · 영업이익률 · 주식 수 증가(희석) · 직전 3개월 상승 폭에 따라 달랐나   (국장 · 미장)
+     — 국장 '매출 감소·영업적자 → 매수 보류', '매출 +15%↑ → 우선'의 근거. 미장은 타율이 오르지 않아 표시만 한다.
+     미장: SEC 공시(같은 공시 안의 올해·전년 값, 공시일 기준) / 국장: Yahoo 연간 재무(결산 후 95일 뒤부터), 금융업은 지금의 Yahoo 분류
 
 미래 정보를 쓰지 않으려고 한 것
   · 대상 종목: '지금' 상위 종목이 아니라 '그 시점' 상위 종목 — 미장은 그 시점 50일 평균 거래대금 상위 500,
     국장은 그 시점 추정 시가총액(지금 시가총액 × 그때 주가 ÷ 지금 주가) 상위 300 중 거래대금 10억원 이상
   · 실적: 미장은 공시일(filed) 기준, 국장은 결산 후 95일 지난 것만
 남아 있는 편향: 지금 상장돼 있는 종목만 쓴다(상장폐지·S&P 1500 편출 종목 제외) → 실제보다 좋게 나온다.
-처음 실행하면 가격 약 4,000종목(6분)·SEC 공시 1,500종목(12분)을 받는다. 다시 실행하면 저장분을 쓴다.
+처음 실행하면 가격 약 4,000종목(6분)·SEC 공시 1,500종목(12분)·규칙 종목의 SEC 매출·영업이익·주식 수(15분)를 받는다.
+다시 실행하면 저장분을 쓴다.
 """
 from __future__ import annotations
 
@@ -295,6 +299,183 @@ def cyclical_report(P, rule, name):
         f"{y}: {x[x['cyc']]['xf3m'].mean():+.1%} / {x[~x['cyc']]['xf3m'].mean():+.1%}" for y, x in L.groupby(L["date"].dt.year)))
 
 
+# ---------------------------------------------------------------- 8) 이익의 질: 매출·영업이익률·주식 수·직전 상승 폭
+REVB = ("매출 감소", "0~15%", "15~30%", "30%↑", "자료 없음")
+REV_TAGS = ("RevenueFromContractWithCustomerExcludingAssessedTax", "Revenues", "SalesRevenueNet",
+            "RevenueFromContractWithCustomerIncludingAssessedTax")
+
+
+def sec_pair(tickers, tags, unit):
+    """미장: 공시마다 (이번 기간 값, 같은 공시 안의 전년 같은 기간 값). 여러 태그는 공시별로 먼저 나온 것을 쓴다."""
+    cik, out = cat.cik_map(None), {}
+    for t in tickers:
+        c = cik.get(t.upper())
+        if not c:
+            continue
+        for tag in tags:
+            try:
+                js = cat._sec_get(f"https://data.sec.gov/api/xbrl/companyconcept/CIK{c:010d}/us-gaap/{tag}.json", None, as_json=True)
+            except Exception:  # noqa: BLE001
+                js = None
+            by = {}
+            for f in ((js or {}).get("units") or {}).get(unit, []):
+                if f.get("form") not in ("10-Q", "10-K") or not f.get("start") or not f.get("end") or not f.get("filed"):
+                    continue
+                try:
+                    st, en, fd = (dt.date.fromisoformat(f[k]) for k in ("start", "end", "filed"))
+                except ValueError:
+                    continue
+                if fd >= dt.date(2021, 6, 1):
+                    by.setdefault((f["accn"], f["form"], fd), []).append((st, en, float(f["val"])))
+            for (_, form, fd), fs in by.items():
+                lo, hi = (80, 100) if form == "10-Q" else (350, 380)
+                per = [x for x in fs if lo <= (x[1] - x[0]).days <= hi]
+                if not per:
+                    continue
+                cur = max(per, key=lambda x: x[1])
+                prev = [x for x in per if 350 <= (cur[1] - x[1]).days <= 380]
+                if prev and (fd - cur[1]).days <= 150:
+                    out.setdefault((t, pd.Timestamp(fd)), (cur[2], prev[0][2]))
+    return out
+
+
+def asof_filing(P, tab):
+    """그 날짜에 공시돼 있던 가장 최근 (올해, 전년) 값 — 100일 이내 공시만."""
+    by = {}
+    for (t, fd), v in tab.items():
+        by.setdefault(t, []).append((fd, v))
+    for t in by:
+        by[t].sort(key=lambda x: x[0])
+    res = []
+    for t, d in zip(P["ticker"], P["date"]):
+        rows = [x for x in by.get(t, []) if x[0] <= d]
+        res.append(rows[-1][1] if rows and (d - rows[-1][0]).days <= 100 else None)
+    return res
+
+
+def kr_statements(tickers):
+    """국장: 종목별 연간 (매출, 영업이익, 주식 수) — Yahoo 연간 재무."""
+    out = {}
+    for t in sorted(tickers):
+        try:
+            a = ydata.statements(t)["a"]
+        except Exception:  # noqa: BLE001
+            continue
+        if a is None or a.empty:
+            continue
+
+        def ser(*ks):
+            for k in ks:
+                if k in a.index:
+                    v = pd.to_numeric(a.loc[k], errors="coerce").dropna().sort_index()
+                    if len(v) >= 2:
+                        return v
+            return None
+        out[t] = (ser("Total Revenue", "Operating Revenue"), ser("Operating Income"), ser("Diluted Average Shares", "Basic Average Shares"))
+    return out
+
+
+def kr_asof(P, st, k):
+    """그 날짜에 알 수 있던 (직전 회계연도, 그 전 해) 값 — 결산 후 95일 지난 것만."""
+    res = []
+    for t, d in zip(P["ticker"], P["date"]):
+        v = st.get(t, (None, None, None))[k]
+        av = None if v is None else v[v.index + pd.Timedelta(days=95) <= d]
+        res.append(None if av is None or len(av) < 2 or (d - av.index[-1]).days > 480 else (float(av.iloc[-1]), float(av.iloc[-2])))
+    return res
+
+
+def sector_of(tickers):
+    """지금의 Yahoo 섹터 (받지 못하면 빠진다)."""
+    sec = {}
+    for t in sorted(tickers):
+        try:
+            i = ydata.info(t) or {}
+        except Exception:  # noqa: BLE001
+            i = {}
+        if i.get("sector"):
+            sec[t] = i["sector"]
+    return sec
+
+
+def quality_buckets(P, rev, op, sh, run):
+    """P 에 매출 증가율(revb)·영업이익률 변화(opb)·주식 수 증가(shb)·직전 3개월 상승 폭(runb) 구간을 붙인다."""
+    g = np.array([np.nan if r is None or r[1] <= 0 else r[0] / r[1] - 1 for r in rev])
+    P["revb"] = np.where(np.isnan(g), "자료 없음", np.where(g < 0, "매출 감소", np.where(g < 0.15, "0~15%", np.where(g < 0.3, "15~30%", "30%↑"))))
+    ob = []
+    for r, o in zip(rev, op):
+        if r is None or o is None or r[0] <= 0 or r[1] <= 0:
+            ob.append("자료 없음")
+        else:
+            ob.append("영업적자" if o[0] < 0 else "상승" if o[0] / r[0] > o[1] / r[1] else "하락")
+    P["opb"] = ob
+    sg = np.array([np.nan if r is None or r[1] <= 0 or r[0] <= 0 else r[0] / r[1] - 1 for r in sh])
+    P["shb"] = np.where(np.isnan(sg), "자료 없음", np.where(sg < 0, "감소(자사주)", np.where(sg < 0.05, "0~5%", np.where(sg < 0.10, "5~10%", "10%↑"))))
+    run = np.asarray(run, dtype=float)
+    P["runb"] = np.where(np.isnan(run), "자료 없음", np.where(run < 0.1, "+10% 미만", np.where(run < 0.3, "+10~30%", np.where(run < 0.6, "+30~60%", "+60%↑"))))
+    return P
+
+
+def qrow(s, lab, w=26):
+    a, b = s[s["xf3m"].notna()], s[s["xf6m"].notna()]
+    if len(a) < 20:
+        print(f"  {lab:>{w}s}: 관측 {len(a)} (적어서 생략)")
+        return
+    m = a.groupby("date")["xf3m"].mean()
+    print(f"  {lab:>{w}s}: 관측 {len(a):5d} · 3개월 대상 평균 대비 {a['xf3m'].mean():+6.2%} · 6개월 {b['xf6m'].mean():+6.2%}"
+          f" · 3개월 플러스 {(a['f3m'] > 0).mean():.0%} · 이긴 달 {(m > 0).mean():.0%} · -20%↓ {(a['f3m'] < -0.2).mean():.0%}")
+
+
+def quality_report(P, rule, name, kr=False, start=None):
+    """규칙에 맞는 종목 안에서 매출·영업이익률·희석·직전 상승 폭에 따라 달랐나. kr=True 면 금융업(P['fin'])을 따로 본다."""
+    L = P[rule(P)]
+    nf = ~L["fin"] if kr else pd.Series(True, index=L.index)
+    tag = " (금융업 제외)" if kr else ""
+    print(f"\n######## {name} — 이익의 질·희석·직전 상승 폭  [규칙에 맞는 관측 {len(L)}]")
+    print(f"== 매출 증가율{tag}")
+    for b in REVB:
+        qrow(L[nf & (L["revb"] == b)], b)
+    qrow(L[nf & L["revb"].isin(["15~30%", "30%↑"])], "15%↑ (= '우선' 기준)")
+    if kr:
+        print("== 금융업 (은행·보험·증권·투자지주 — '매출'에 평가이익이 섞여 기준에서 뺀다)")
+        qrow(L[~nf], "금융업 전체")
+        qrow(L[~nf & L["revb"].isin(["15~30%", "30%↑"])], "금융업 · 매출 15%↑")
+        qrow(L[L["revb"].isin(["15~30%", "30%↑"])], "금융업 포함 매출 15%↑")
+    print(f"== 영업이익률 (전년 대비){tag}")
+    for b in ("영업적자", "하락", "상승", "자료 없음"):
+        qrow(L[nf & (L["opb"] == b)], b)
+    print("== 주식 수 증가 (전년 대비)")
+    for b in ("감소(자사주)", "0~5%", "5~10%", "10%↑", "자료 없음"):
+        qrow(L[L["shb"] == b], b)
+    print("== 직전 3개월 주가 상승 폭 — 덜 오른 종목이 나았나")
+    for b in ("+10% 미만", "+10~30%", "+30~60%", "+60%↑"):
+        qrow(L[L["runb"] == b], b)
+
+    def hit(m):
+        a = L[m & L["f3m"].notna()]
+        return f"{(a['f3m'] > 0).mean():.0%} ({len(a)})" if len(a) else "-"
+    hi15, bad = L["revb"].isin(["15~30%", "30%↑"]), (L["revb"] == "매출 감소") | (L["opb"] == "영업적자")
+    print(f"== 3개월 뒤 플러스 비율(관측 수) — 규칙 전부 {hit(L['rs'] >= 0)} · 매출 15%↑{tag} {hit(nf & hi15)}"
+          f" · 매출 15% 미만{tag} {hit(nf & L['revb'].isin(['0~15%']))} · 매출 감소·영업적자{tag} {hit(nf & bad)}"
+          f" · 매출 감소·영업적자 제외 {hit(~(nf & bad))}")
+    print("== 포트폴리오 (매달 갈아탐, 비용 반영)")
+    no = (lambda g: ~g["fin"]) if kr else (lambda g: g["rs"] >= 0)                      # 금융업이 아닌 종목
+    badm = lambda g: no(g) & ((g["revb"] == "매출 감소") | (g["opb"] == "영업적자"))      # noqa: E731
+    prio = lambda g: no(g) & g["revb"].isin(["15~30%", "30%↑"]) & (g["opb"] != "영업적자")  # noqa: E731
+    sim(P, rule, "규칙 전부", start)
+    sim(P, lambda g: rule(g) & ~badm(g), "매출 감소·영업적자 제외" + ("  ← 프로그램의 🟢" if kr else ""), start)
+    sim(P, lambda g: rule(g) & prio(g), "  └ 매출 15%↑" + (" (금융업 제외)  ← 프로그램의 '우선'" if kr else ""), start)
+    sim(P, lambda g: rule(g) & ~badm(g) & ~prio(g), "  └ 그 밖 (매출 15% 미만·자료 없음" + ("·금융업)" if kr else ")"), start)
+    sim(P, lambda g: rule(g) & badm(g), "매출 감소·영업적자만", start)
+    if kr:
+        sim(P, lambda g: rule(g) & ~badm(g) & (g["revb"] != "자료 없음"), "매출 감소·영업적자 제외 + 매출 자료 있는 것만", start)
+        sim(P, lambda g: rule(g) & g["fin"], "금융업만 (참고)", start)
+    sim(P, lambda g: rule(g) & ~g["shb"].isin(["5~10%", "10%↑"]), "주식 수 5%↑ 증가 제외", start)
+    sim(P, lambda g: rule(g) & ~g["shb"].isin(["10%↑"]), "주식 수 10%↑ 증가 제외", start)
+    sim(P, lambda g: rule(g) & g["runb"].isin(["+10% 미만", "+10~30%"]), "직전 3개월 +30% 미만(덜 오른 종목)만", start)
+    sim(P, lambda g: rule(g) & g["runb"].isin(["+30~60%", "+60%↑"]), "직전 3개월 +30%↑(많이 오른 종목)만", start)
+
+
 def us_per(P, A, close):
     """미장: 그 시점에 공시돼 있던 최근 회계연도 EPS(10-K, 400일 이내) 기준 PER. 적자·자료 없음은 NaN."""
     by = {t: g for t, g in A.groupby("ticker")}
@@ -539,6 +720,18 @@ def main():
     PU["later"] = us_later(PU, E)
     later_report(PU, lambda g: (g["rs"] >= 90) & g["c"], "미장 RS 90↑ + 실적 성장")
     cyclical_report(PU, lambda g: (g["rs"] >= 90) & g["c"], "미장 RS 90↑ + 실적 성장")
+    rule_u = lambda g: (g["rs"] >= 90) & g["c"]  # noqa: E731
+    tk = sorted(PU[rule_u(PU)]["ticker"].unique())
+    print(f"\n미장 규칙 종목 {len(tk)}개 — SEC 매출·영업이익·주식 수 받는 중 ({time.time() - t0:.0f}s)", flush=True)
+    LU = PU[PU["ticker"].isin(tk)].copy()
+    run_u = fu[0] / fu[0].shift(63) - 1
+    quality_buckets(LU, asof_filing(LU, sec_pair(tk, REV_TAGS, "USD")), asof_filing(LU, sec_pair(tk, ("OperatingIncomeLoss",), "USD")),
+                    asof_filing(LU, sec_pair(tk, ("WeightedAverageNumberOfDilutedSharesOutstanding",), "shares")),
+                    [run_u.at[d, t] for t, d in zip(LU["ticker"], LU["date"])])
+    QU = PU.merge(LU[["ticker", "date", "revb", "opb", "shb", "runb"]], on=["ticker", "date"], how="left")
+    for c_ in ("revb", "opb", "shb", "runb"):
+        QU[c_] = QU[c_].fillna("자료 없음")
+    quality_report(QU, rule_u, "미장 RS 90↑ + 실적 성장")
 
     # ---- 국장: 그 시점 추정 시가총액 상위 300
     caps = kr_caps()
@@ -580,6 +773,14 @@ def main():
     value_report(G, lambda g: (g["rs"] >= 80) & (g["rs"] < 95) & g["c"], "국장 RS 80~94 + 실적 성장")
     G["later"] = kr_later(G, keps)
     later_report(G, lambda g: (g["rs"] >= 80) & (g["rs"] < 95) & g["c"], "국장 RS 80~94 + 실적 성장")
+    rule_k = lambda g: (g["rs"] >= 80) & (g["rs"] < 95) & g["c"]  # noqa: E731
+    kst = kr_statements(G["ticker"].unique())
+    run_k = fk[0] / fk[0].shift(63) - 1
+    quality_buckets(G, kr_asof(G, kst, 0), kr_asof(G, kst, 1), kr_asof(G, kst, 2), [run_k.at[d, t] for t, d in zip(G["ticker"], G["date"])])
+    sec = sector_of(G[rule_k(G)]["ticker"].unique())               # 금융업 여부 — 규칙에 맞았던 종목만 조회
+    G["fin"] = [sec.get(t) == "Financial Services" for t in G["ticker"]]
+    print(f"\n국장 규칙 종목 {G[rule_k(G)]['ticker'].nunique()}개 중 섹터를 받은 것 {len(sec)}개 · 금융업 {sum(v == 'Financial Services' for v in sec.values())}개")
+    quality_report(G, rule_k, "국장 RS 80~94 + 실적 성장 (연간 재무 기준)", kr=True)
     print(f"\n끝 ({time.time() - t0:.0f}s)")
 
 
