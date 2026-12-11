@@ -393,8 +393,15 @@ def _px(v):
     return "-" if _missing(v) else (f"{v:,.0f}" if v >= 1000 else f"{v:,.2f}")
 
 
+def _derived_c(row, short=False):
+    """C 를 환산 EPS(순이익 ÷ 주식 수)로 계산했으면 그 표시 문구, 발표 EPS 면 빈 문자열."""
+    import screener
+    return screener.derived_mark(row, short)
+
+
 def _eps_check(row, key, note_key, minv, letter, desc):
-    """EPS 자격 확인 → None(충족) 또는 (긴 사유, 짧은 사유)."""
+    """EPS 자격 확인 → None(충족) 또는 (긴 사유, 짧은 사유).
+    분기 EPS 가 환산값(Yahoo 에 발표 EPS 행이 없어 순이익 ÷ 주식 수로 계산)이면 사유에 그렇게 적는다."""
     v, note = row.get(key), row.get(note_key)
     note = None if _missing(note) else note
     if not _missing(v) and v >= minv:
@@ -404,7 +411,9 @@ def _eps_check(row, key, note_key, minv, letter, desc):
     else:
         label = {"흑자전환": "직전 대비 흑자전환", "적자전환": "직전 대비 적자전환"}.get(note, note)
         cur = f"{v:+.0%}" + (f" ({label})" if label else "")
-    return (f"{letter} 미충족: {desc} {cur} (기준 +25% 이상, 순이익으로 대체하지 않음)", f"{letter} {cur}")
+    derived = _derived_c(row) if key == "q_growth" and cur != "EPS 데이터 없음" else ""
+    basis = f"기준 +25% 이상 · {derived}" if derived else "기준 +25% 이상, 순이익으로 대체하지 않음"
+    return (f"{letter} 미충족: {desc} {cur} ({basis})", f"{letter} {cur}" + ("(환산)" if derived else ""))
 
 
 def final_checks(bp: dict, row: dict | None):
@@ -448,7 +457,17 @@ def _stock_shortfalls(row: dict):
 def decide(bp: dict, market: dict | None, row: dict | None = None):
     """최종 매수 판단 → (판단 문구, 판단 사유).
     매수 시점 분석·점수·가격·손절·목표는 바꾸지 않고, 판단 문구와 그 이유만 정한다.
-    '🟢 지금 매수!' = 매수 구간 + 시장(M) OK + RS 80↑ & 주가>50일선>200일선 + C·A 충족 + 유효한 패턴."""
+    '🟢 지금 매수!' = 매수 구간 + 시장(M) OK + RS 80↑ & 주가>50일선>200일선 + C·A 충족 + 유효한 패턴.
+    C 를 환산 EPS 로 충족했으면 사유 끝에 그 사실을 적는다 (미충족일 때는 C 사유 안에 적힌다)."""
+    act, why = _decide(bp, market, row)
+    row = row or {}
+    qg = row.get("q_growth")
+    if why and not _missing(qg) and qg >= C_MIN and _derived_c(row):
+        why += f" / ※ C({qg:+.0%})는 {_derived_c(row)}"
+    return act, why
+
+
+def _decide(bp: dict, market: dict | None, row: dict | None = None):
     row = row or {}
     m = market or {}
     st = bp.get("bp_status")

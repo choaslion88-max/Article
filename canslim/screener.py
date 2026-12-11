@@ -372,23 +372,125 @@ def _stmt_row(stmt: pd.DataFrame | None, keys):
 EPS_KEYS = ("Diluted EPS", "Basic EPS")                          # C·A 는 EPS 만
 NI_KEYS = ("Net Income Common Stockholders", "Net Income")       # 순이익은 별도 칸
 
+# ----------------------------------------------------------------------
+# 환산 EPS — Yahoo 분기 표에 발표 EPS 행이 없을 때 (2026-12 실데이터: 분기 열 5개와 순이익·주식 수는 있는데
+# 'Diluted EPS'·'Basic EPS' 행만 빠진 종목이 있다). EPS = 보통주 순이익 ÷ 주식 수 로 직접 계산한다.
+# '순이익 증가율'을 EPS 증가율 대신 쓰는 것과는 다르다 — 주식 수로 나누므로 희석·자사주 소각이 반영된다.
+# 발표값이 아니므로 쓰는 쪽은 반드시 환산값이라고 표시한다 (q_eps_derived).
+# ----------------------------------------------------------------------
+SHARE_KEYS = (("Diluted Average Shares", "희석 평균 주식 수"),      # 발표 희석 EPS 의 분모와 같은 값
+              ("Basic Average Shares", "평균 주식 수"),
+              ("Ordinary Shares Number", "기말 주식 수"))            # 기간 말 발행주식수 — 기본 EPS 에 가까운 근삿값
+EPS_QUARTERS = 5              # 전년 동기 비교에 필요한 분기 수 (최신 분기와 4분기 전)
+SHARE_JUMP_MAX = 0.25         # 비교하는 두 분기 사이 주식 수가 25% 넘게 달라지면 환산하지 않는다.
+#                               Yahoo 주식 수는 분할은 소급 반영하지만(NFLX 10:1 · ORLY 15:1 확인), 합병·주식 종류 통합 때는
+#                               값이 뛰고(WAT 59.5M → 196.4M, RKT 146M → 2,818M) 기말 주식 수로는 그 분기 EPS 를 맞출 수 없다.
+YEAR_GAP_DAYS = (345, 385)    # '1년 전 분기'로 인정하는 날짜 간격 (52·53주 회계연도 포함)
+
+
+def derived_eps(stmt: pd.DataFrame | None):
+    """환산 EPS 표. 반환 (DataFrame[ni, shares, eps] — 오래된 → 최신, 주식 수 기준 이름) 또는 (None, None).
+    순이익과 주식 수가 같은 기간에 모두 있는 기간만 계산한다. 주식 수는 '순이익이 있는 최신 분기'와 '그 1년 전 분기'를
+    모두 채우는 첫 기준을 쓰고, 어느 것도 못 채우면 가장 많은 기간이 나오는 기준을 돌려준다."""
+    ni = _stmt_row(stmt, NI_KEYS)
+    if ni is None:
+        return None, None
+    best, best_label = None, None
+    for key, label in SHARE_KEYS:
+        sh = _stmt_row(stmt, (key,))
+        if sh is None:
+            continue
+        both = pd.concat([ni, sh], axis=1, keys=["ni", "shares"]).dropna()
+        both = both[both["shares"] > 0].sort_index()
+        if both.empty:
+            continue
+        if both.index[-1] == ni.index[-1] and _year_ago_pos(both.index, -1) is not None:
+            best, best_label = both, label
+            break
+        if best is None or len(both) > len(best):
+            best, best_label = both, label
+    if best is None:
+        return None, None
+    return best.assign(eps=best["ni"] / best["shares"]), best_label
+
+
+def _year_ago_pos(idx, pos: int):
+    """idx(오래된 → 최신)의 pos 번째 기간보다 1년 앞선 기간의 위치. 날짜가 맞는 기간이 없으면 None.
+    기간 말 날짜를 모르는 표(날짜가 아닌 이름)는 4칸 앞을 그대로 쓴다."""
+    if not isinstance(idx, pd.DatetimeIndex):
+        j = pos - (EPS_QUARTERS - 1)
+        return j if -len(idx) <= j < 0 else None
+    for j, d in enumerate(idx):
+        if YEAR_GAP_DAYS[0] <= (idx[pos] - d).days <= YEAR_GAP_DAYS[1]:
+            return j
+    return None
+
+
+def _derived_growth(tab: pd.DataFrame, pos: int):
+    """환산 EPS 표에서 pos 번째(-1 = 최신) 분기의 전년 동기 대비 (증가율, 라벨). 계산할 수 없으면 None."""
+    import krfin
+    if tab is None or len(tab) < -pos:
+        return None
+    j = _year_ago_pos(tab.index, pos)
+    if j is None:
+        return None
+    new, old = tab.iloc[pos], tab.iloc[j]
+    if abs(new["shares"] / old["shares"] - 1) > SHARE_JUMP_MAX:
+        return None
+    return krfin.growth_note(float(new["eps"]), float(old["eps"]))
+
+
+def quarterly_eps_growth(stmt: pd.DataFrame | None) -> dict:
+    """분기 EPS 전년 동기 대비 증가율 — CAN SLIM 의 C, 실적 모멘텀의 'EPS 성장', 주도주 스크리너가 함께 쓴다.
+    반환 {q_growth, q_eps_note, q_growth_prev, q_eps_derived}
+      1) 발표 EPS 행(Diluted EPS → Basic EPS)에 5개 분기가 있으면 그 값 (q_eps_derived = None)
+      2) 없거나 모자라면 환산 EPS(순이익 ÷ 주식 수) — q_eps_derived 에 계산 기준('순이익÷기말 주식 수' 등)을 적는다.
+         비교하는 두 분기 모두 환산값으로 맞춘다 (발표값과 섞지 않는다).
+      3) 환산도 못 하면(순이익·주식 수 없음, 최신 분기 주식 수 없음, 1년 전 분기 없음, 주식 수 급변) 모두 None
+         — 연간 EPS 로 대신하지 않는다."""
+    import krfin
+    out = {"q_growth": None, "q_eps_note": None, "q_growth_prev": None, "q_eps_derived": None}
+    q = _stmt_row(stmt, EPS_KEYS)
+    if q is not None and len(q) >= EPS_QUARTERS:
+        out["q_growth"], out["q_eps_note"] = krfin.growth_note(float(q.iloc[-1]), float(q.iloc[-EPS_QUARTERS]))
+        if len(q) > EPS_QUARTERS:
+            out["q_growth_prev"] = krfin.growth_note(float(q.iloc[-2]), float(q.iloc[-EPS_QUARTERS - 1]))[0]
+        return out
+    tab, label = derived_eps(stmt)
+    ni = _stmt_row(stmt, NI_KEYS)
+    if tab is None or ni is None or tab.index[-1] != ni.index[-1]:
+        return out        # 순이익이 있는 최신 분기에 주식 수가 없다 (실데이터 PHM) → 한 분기 전 값을 최신인 것처럼 내지 않는다
+    cur = _derived_growth(tab, -1)
+    if cur is None:
+        return out
+    out["q_growth"], out["q_eps_note"] = cur
+    out["q_eps_derived"] = f"순이익÷{label}"
+    prev = _derived_growth(tab, -2)
+    if prev is not None:
+        out["q_growth_prev"] = prev[0]
+    return out
+
+
+def derived_mark(row, short: bool = False) -> str:
+    """환산 EPS 표시 문구 (환산이 아니면 빈 문자열). 화면·사유에 그대로 붙인다."""
+    how = (row or {}).get("q_eps_derived")
+    if not isinstance(how, str) or not how:
+        return ""
+    return "환산" if short else f"환산 EPS({how} · 발표값 아님)"
+
 
 def _fundamentals_yahoo(ticker: str):
     import krfin
     import ydata
     lz = ydata.Lazy(ticker)            # 손익계산서·기업 정보는 저장해 둔 것이 유효하면 재사용
-    res = {"q_growth": None, "q_eps_note": None, "q_growth_prev": None, "a_growth": None, "a_eps_note": None,
+    res = {"q_growth": None, "q_eps_note": None, "q_growth_prev": None, "q_eps_derived": None,
+           "a_growth": None, "a_eps_note": None,
            "ni_q_growth": None, "ni_q_note": None, "ni_a_growth": None, "rev_growth": None,
            "eps_est_growth": None, "inst": None, "name": None, "sector": None,
            "target_price": None, "fin_src": "Yahoo"}
     try:
         qs = ydata.q_income(ticker, lz)
-        q = _stmt_row(qs, EPS_KEYS)
-        if q is not None:
-            if len(q) >= 5:
-                res["q_growth"], res["q_eps_note"] = krfin.growth_note(float(q.iloc[-1]), float(q.iloc[-5]))
-            if len(q) >= 6:
-                res["q_growth_prev"] = _growth(q.iloc[-2], q.iloc[-6])
+        res.update(quarterly_eps_growth(qs))       # 발표 EPS 행이 없으면 환산 EPS(순이익 ÷ 주식 수) — q_eps_derived 로 표시
         n = _stmt_row(qs, NI_KEYS)
         if n is not None and len(n) >= 5:
             res["ni_q_growth"], res["ni_q_note"] = krfin.growth_note(float(n.iloc[-1]), float(n.iloc[-5]))
@@ -431,10 +533,14 @@ def fundamentals(ticker: str):
     if ticker.endswith((".KS", ".KQ")):
         import krfin
         res = krfin.fundamentals_kr(ticker[:6])
-        # 네이버에 EPS 가 없을 때만 Yahoo 의 'EPS' 로 보충 (순이익으로 대체하지 않음)
-        if (res.get("q_growth") is None and res.get("q_eps_note") is None) or \
-                (res.get("a_growth") is None and res.get("a_eps_note") is None):
+        # 네이버에 EPS 가 없을 때만 Yahoo 의 'EPS' 로 보충 (순이익 증가율로 대체하지 않음)
+        no_q = res.get("q_growth") is None and res.get("q_eps_note") is None
+        if no_q or (res.get("a_growth") is None and res.get("a_eps_note") is None):
             y = _fundamentals_yahoo(ticker)
+            if y.get("q_eps_derived") and not no_q:
+                # Yahoo 분기 값이 환산 EPS 인데 네이버에 발표 EPS 가 있다 → 분기 칸은 네이버 값만 쓴다
+                # (환산한 증가율을 발표값·라벨 옆에 끼워 넣거나, 발표값에 '환산' 표시가 붙지 않게)
+                y = {k: v for k, v in y.items() if k not in ("q_growth", "q_eps_note", "q_growth_prev", "q_eps_derived")}
             for k, v in y.items():
                 if res.get(k) is None and v is not None and k not in ("fin_src", "name"):
                     res[k] = v
@@ -506,7 +612,9 @@ def score_leader(r: dict, m_score: float):
     pts["M"] = round(10 * m_score)
     flags["M"] = _flag(m_score >= 0.8)
     total = sum(pts.values())
-    flags["score_detail"] = " ".join(f"{k}{v}" for k, v in pts.items()) + f" = {total}"
+    mark = derived_mark(r)                         # C 를 환산 EPS(순이익 ÷ 주식 수)로 계산했으면 점수 내역에 밝힌다
+    flags["score_detail"] = (" ".join(f"{k}{v}" + ("※" if mark and k == "C" else "") for k, v in pts.items())
+                             + f" = {total}" + (f" · ※C: {mark}" if mark else ""))
     return float(total), flags
 
 

@@ -147,11 +147,8 @@ def fetch_one(ticker: str, market: str):
         rec["eps_src"] = "네이버"
     else:
         try:
-            q = screener._stmt_row(ydata.q_income(ticker, lz), screener.EPS_KEYS)
-            if q is not None and len(q) >= 5:
-                rec["q_growth"], rec["q_eps_note"] = krfin.growth_note(float(q.iloc[-1]), float(q.iloc[-5]))
-            if q is not None and len(q) >= 6:
-                rec["q_growth_prev"] = krfin.growth_note(float(q.iloc[-2]), float(q.iloc[-6]))[0]
+            # 발표 EPS 행이 없는 종목은 환산 EPS(순이익 ÷ 주식 수)로 계산하고 q_eps_derived 로 표시한다 (CAN SLIM 의 C 와 같은 함수)
+            rec.update({k: v for k, v in screener.quarterly_eps_growth(ydata.q_income(ticker, lz)).items() if v is not None})
             a = screener._stmt_row(ydata.a_income(ticker, lz), screener.EPS_KEYS)
             if a is not None:
                 vals = [float(x) for x in a.values]
@@ -594,6 +591,8 @@ def apply_rules(rows: list[dict], aaii: dict | None = None, trend: dict | None =
         r["score_rank"] = k
     for r in out:
         g, why = grade_of(r, in_top=(r.get("score_rank") or 10 ** 9) <= top_n)
+        if g != "-" and eps_mark(r):                     # 등급에 들어간 'EPS 성장' 점수가 환산 EPS 기준임을 사유에 남긴다
+            why += f" · ※분기 EPS는 {eps_mark(r)}"
         r["grade"], r["grade_reason"] = g, why
         r["grade_ord"] = GRADE_ORDER[g]
     df = pd.DataFrame(out)
@@ -746,8 +745,16 @@ def score(r: dict, min_analysts=5):
     lev = 2.0 if ((not _missing(de) and de < 100) or (not _missing(cash) and not _missing(debt) and cash > debt)) else 0.0
     pts["재무"] = cf + lev
     total = round(sum(pts.values()), 1)
-    detail = " ".join(f"{k}{v:.0f}" for k, v in pts.items()) + f" = {total:.0f}"
+    mark = eps_mark(r)                         # 분기 EPS 가 환산값(순이익 ÷ 주식 수)이면 점수 내역에 밝힌다
+    detail = (" ".join(f"{k}{v:.0f}" + ("※" if mark and k == "EPS성장" else "") for k, v in pts.items())
+              + f" = {total:.0f}" + (f" · ※분기 EPS: {mark}" if mark else ""))
     return total, pts, detail
+
+
+def eps_mark(r: dict, short: bool = False) -> str:
+    """분기 EPS 증가율을 환산 EPS 로 계산한 종목의 표시 문구 (발표 EPS 면 빈 문자열)."""
+    import screener
+    return screener.derived_mark(r, short)
 
 
 # ======================================================================

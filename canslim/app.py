@@ -133,9 +133,10 @@ def cell(key, row):
     if key in ("q_growth", "a_growth", "ni_q_growth"):
         note = row.get({"q_growth": "q_eps_note", "a_growth": "a_eps_note", "ni_q_growth": "ni_q_note"}[key])
         note = None if _isnan(note) else note
+        mark = f" ※{screener.derived_mark(row, short=True)}" if key == "q_growth" and screener.derived_mark(row) else ""
         if _isnan(v):
-            return note or "-"                       # 흑자전환·적자지속은 증가율 대신 라벨로
-        return f"{v * 100:+.0f}%" + (f"({note})" if note else "")
+            return (note + mark) if note else "-"    # 흑자전환·적자지속은 증가율 대신 라벨로
+        return f"{v * 100:+.0f}%" + (f"({note})" if note else "") + mark   # ※환산 = 순이익 ÷ 주식 수 (발표 EPS 없음)
     return fmt(key, v, mk)
 
 

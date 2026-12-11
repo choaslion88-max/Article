@@ -107,6 +107,10 @@ def _nan(v):
 def fmt(key, row):
     v = row.get(key)
     mk = row.get("market", "")
+    if key == "q_growth" and em.eps_mark(row):          # 환산 EPS(순이익 ÷ 주식 수 — Yahoo 에 발표 EPS 없음)
+        note = row.get("q_eps_note")
+        base = (note if isinstance(note, str) else "-") if _nan(v) else f"{v * 100:+.0f}%"
+        return base if base == "-" else f"{base} ※{em.eps_mark(row, short=True)}"
     if key in ("q_growth", "q_growth_prev") and _nan(v):
         note = row.get("q_eps_note") if key == "q_growth" else None
         return note if isinstance(note, str) else "-"
